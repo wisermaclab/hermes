@@ -11,6 +11,13 @@ from .contexts import HumanRoomContext
 
 
 class HumanRoomWorkflow(Workflow[HumanRoomContext]):
+    def __init__(self, context: HumanRoomContext):
+        super().__init__(context)
+        self._scene_raw_upload: object = None
+        self._scene_filename: str | None = None
+        self._scene_import: bytes | None = None
+        self._scene_geometry: tuple[dict, ...] | None = None
+
     def show_human_room_playing_state(self, playing: bool):
         self.context.human_room_play_pause.label = "Pause" if playing else "Play"
         self.context.human_room_play_pause.description = self.context.human_room_play_pause.label
@@ -159,33 +166,74 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             )
         )
 
-    def current_human_room_scene(
-        self,
-    ):
-        if self.context.human_room_scene_upload.value and not self.context.remote_access:
-            return (
-                _app._validated_upload_payload(
-                    self.context.human_room_scene_upload.value,
-                    label="scene XML",
-                    max_bytes=_app._MAX_SCENE_XML_UPLOAD_BYTES,
-                ),
-                self.context.human_room_scene_upload.filename,
-            )
-        return None, None
+    def _scene_inputs(self):
+        if self.context.remote_access:
+            return None, None
+        widget = self.context.human_room_scene_upload
+        return widget.value, widget.filename
 
-    def current_room_boxes_override(
-        self,
-    ):
-        scene_source, _scene_filename = self.context.current_human_room_scene()
-        return (
-            _app._scene_xml_boxes(scene_source)
-            if scene_source is not None
-            else _app.prepared_room_boxes(self.context.human_room_preset.value)
+    def _scene_cache_matches(self, raw, filename):
+        return raw is self._scene_raw_upload and filename == self._scene_filename
+
+    @staticmethod
+    def _import_scene(raw, filename):
+        """Pure file/mesh work: callers run this off the GUI event loop."""
+        zipped = _app.Path(filename or "scene.xml").suffix.casefold() == ".zip"
+        payload = _app._validated_upload_payload(
+            raw,
+            label="scene ZIP" if zipped else "scene XML",
+            max_bytes=(
+                _app._MAX_SCENE_ZIP_UPLOAD_BYTES if zipped else _app._MAX_SCENE_XML_UPLOAD_BYTES
+            ),
         )
+        imported, _ = _app._load_scene_upload(
+            payload,
+            filename=filename,
+            max_xml_bytes=_app._MAX_SCENE_XML_UPLOAD_BYTES,
+            max_zip_bytes=_app._MAX_SCENE_ZIP_UPLOAD_BYTES,
+        )
+        return imported, _app._scene_preview_geometry(imported)
 
-    def sync_human_position_bounds(
-        self,
-    ):
+    def _cache_scene(self, raw, filename, imported, geometry):
+        self._scene_raw_upload, self._scene_filename = raw, filename
+        self._scene_import, self._scene_geometry = imported, geometry
+
+    def current_human_room_scene(self):
+        """Synchronous API for callers outside GUI refresh callbacks."""
+        raw, filename = self._scene_inputs()
+        if not raw:
+            self._cache_scene(None, None, None, None)
+            return None, None
+        if not self._scene_cache_matches(raw, filename):
+            imported, geometry = self._import_scene(raw, filename)
+            self._cache_scene(raw, filename, imported, geometry)
+        return self._scene_import, filename
+
+    async def _prepare_scene(self):
+        raw, filename = self._scene_inputs()
+        if not raw:
+            self._cache_scene(None, None, None, None)
+            return None, None
+        if self._scene_cache_matches(raw, filename):
+            return self._scene_import, filename
+        imported, geometry = await _app.asyncio.to_thread(self._import_scene, raw, filename)
+        current, current_name = self._scene_inputs()
+        if current is raw and current_name == filename:
+            self._cache_scene(raw, filename, imported, geometry)
+        return imported, filename
+
+    def current_room_boxes_override(self):
+        raw, filename = self._scene_inputs()
+        if raw:
+            # Getters and session restoration never unpack archives or load
+            # meshes. The asynchronous preview refresh fills this cache first.
+            return self._scene_geometry if self._scene_cache_matches(raw, filename) else ()
+        return _app.prepared_room_boxes(self.context.human_room_preset.value)
+
+    def sync_human_position_bounds(self):
+        raw, filename = self._scene_inputs()
+        if raw and not self._scene_cache_matches(raw, filename):
+            return
         limits = _app._human_position_bounds(self.context.current_room_boxes_override())
         self.context.human_room_position_state["syncing"] = True
         try:
@@ -278,11 +326,14 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
     async def refresh_human_room_preview(self, *, mark_stale: bool = True):
         if mark_stale and self.context.gui_session_state["restoring"]:
             return
-        self.context.sync_human_position_bounds()
         self.context.human_room_state["preview_revision"] += 1
         preview_revision = self.context.human_room_state["preview_revision"]
+        self.context.run_human_room.disabled = True
+        scene_source, scene_filename = await self._prepare_scene()
+        if preview_revision != self.context.human_room_state["preview_revision"]:
+            return
+        self.context.sync_human_position_bounds()
         source, filename = self.context.current_human_room_source()
-        scene_source, scene_filename = self.context.current_human_room_scene()
         self.context.human_room_preset.disabled = scene_source is not None
         if source is None:
             if scene_source is not None:
@@ -801,7 +852,18 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
                 "End at least one radar frame's chirps long."
             )
             return
-        scene_source, scene_filename = self.context.current_human_room_scene()
+        try:
+            scene_source, scene_filename = await self._prepare_scene()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.context.human_room_status.object = (
+                "**Scene input load failed:** " + _app._safe_markdown_code(str(exc))
+            )
+            return
+        if scene_source is not self._scene_import:
+            self.context.human_room_status.object = (
+                "Scene changed; review the preview before running."
+            )
+            return
         run_settings = self.context.capture_result_settings("dynamic")
         self.context.human_room_state["revision"] += 1
         revision = self.context.human_room_state["revision"]

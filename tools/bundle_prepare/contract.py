@@ -22,6 +22,8 @@ from mmWaveRadar.radar import (
     get_ti_board_spec,
 )
 
+from .adc_arrays import load_adc
+from .errors import BundleValidationError
 from .paths import portable_relative_path, safe_bundle_file
 from .safe_npz import DEFAULT_NPZ_LIMITS, preflight_npz, require_array
 
@@ -33,14 +35,6 @@ ADC_ARTIFACT_ORIGINS = frozenset({"measurement", "simulation", "background", "pr
 SUPPORTED_FEATURES = frozenset(
     {"custom_array", "explicit_tdm_slots", "channel_map", "target_material"}
 )
-
-
-class BundleValidationError(ValueError):
-    """A semantic failure with a stable machine-readable location and code."""
-
-    def __init__(self, message, *, file="bundle.json", field="", code="bundle.integrity"):
-        super().__init__(message)
-        self.file, self.field, self.code = file, field, code
 
 
 def make_bundle_descriptor(
@@ -924,73 +918,6 @@ def load_frames(path: Path) -> list[FrameRecord]:
     return records
 
 
-def load_adc(
-    path: Path,
-    *,
-    key: str = "adc",
-    allowed_ndim: tuple[int, ...] = (4,),
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """Load a pickle-free ADC array and validate its optional timestamps."""
-
-    arrays = preflight_npz(path, limits=DEFAULT_NPZ_LIMITS)
-    adc_key = key if key in arrays else "adc"
-    if adc_key not in arrays:
-        raise ValueError(f"{path} must contain an {key!r} or 'adc' array")
-    try:
-        adc_info = require_array(
-            arrays,
-            adc_key,
-            allowed_ndim=allowed_ndim,
-            dtype_kinds=frozenset({"i", "u", "f", "c"}),
-        )
-    except ValueError as exc:
-        if adc_key in arrays and len(arrays[adc_key].shape) not in allowed_ndim:
-            expected = (
-                "[frames, chirps, samples, channels]"
-                if allowed_ndim == (4,)
-                else ("[frames, chirps, samples, channels] or [chirps, samples, channels]")
-            )
-            raise ValueError(f"{path} adc must have shape {expected}") from exc
-        raise
-    if any(size <= 0 for size in adc_info.shape):
-        raise ValueError(f"{path} adc dimensions must all be non-empty")
-    if "times" in arrays:
-        require_array(
-            arrays,
-            "times",
-            dtype_kinds=frozenset({"i", "u", "f"}),
-        )
-    archive = np.load(path, allow_pickle=False)
-    if not isinstance(archive, np.lib.npyio.NpzFile):
-        raise ValueError(f"Expected a NumPy NPZ archive: {path}")
-    with archive:
-        adc_key = key if key in archive.files else "adc"
-        if adc_key not in archive.files:
-            raise ValueError(f"{path} must contain an {key!r} or 'adc' array")
-        adc = np.array(archive[adc_key], copy=True)
-        if adc.ndim not in allowed_ndim:
-            expected = (
-                "[frames, chirps, samples, channels]"
-                if allowed_ndim == (4,)
-                else "[frames, chirps, samples, channels] or [chirps, samples, channels]"
-            )
-            raise ValueError(f"{path} adc must have shape {expected}")
-        if any(size <= 0 for size in adc.shape):
-            raise ValueError(f"{path} adc dimensions must all be non-empty")
-        if adc.dtype.kind not in {"i", "u", "f", "c"}:
-            raise ValueError(f"{path} adc must use a plain numeric dtype")
-        if not np.all(np.isfinite(adc)):
-            raise ValueError(f"{path} adc must contain only finite values")
-        times = np.array(archive["times"], copy=True) if "times" in archive.files else None
-    expected_times_shape = adc.shape[:-2]
-    if times is not None:
-        if times.shape != expected_times_shape:
-            raise ValueError(f"{path} times must have shape {expected_times_shape}")
-        if times.dtype.kind not in {"i", "u", "f"} or not np.all(np.isfinite(times)):
-            raise ValueError(f"{path} times must contain finite real values")
-    return adc, times
-
-
 def required_bundle_features(descriptor, sensor) -> set[str]:
     """Infer feature gates identically for readers and writers."""
     target = descriptor.get("target") or {}
@@ -1127,7 +1054,7 @@ def _load_motion_times(path: Path) -> np.ndarray:
 
 
 def load_bundle_descriptor(root: str | Path) -> dict[str, Any]:
-    """Load the unified HERMES Bundle v1 descriptor."""
+    """Load a HERMES descriptor, retaining v1/v2 read compatibility."""
 
     root = Path(root)
     path = root / "bundle.json"
@@ -1143,8 +1070,10 @@ def load_bundle_descriptor(root: str | Path) -> dict[str, Any]:
             f"Unsupported bundle profile {profile!r}; expected " f"{HERMES_BUNDLE_PROFILE!r}"
         )
     schema_version = descriptor.get("schema_version")
-    if type(schema_version) is not int or schema_version not in (1, 2):
-        raise ValueError("bundle.json schema_version must be 1 or 2")
+    if type(schema_version) is not int or schema_version not in (1, 2, 3):
+        raise ValueError("bundle.json schema_version must be 1, 2 or 3")
+    if schema_version == 3 and "environment" in descriptor:
+        raise ValueError("Bundle v3 merges environment into scene.metadata and motion.placement")
     features = descriptor.get("required_features", [])
     if (
         not isinstance(features, list)
@@ -1422,10 +1351,17 @@ class Bundle:
 
         for name, artifact, path in resolved_adc_artifacts:
             origin = str(artifact["origin"])
-            adc_value, adc_times = load_adc(
-                path,
-                allowed_ndim=(3, 4) if origin == "background" else (4,),
-            )
+            if descriptor["schema_version"] == 3:
+                from .adc import load_adc_npz, validate_bundle_adc
+
+                embedded = load_adc_npz(path)
+                validate_bundle_adc(embedded, sensor=sensor, frames=frames, declaration=artifact)
+                adc_value, adc_times = embedded.adc, embedded.times
+            else:
+                adc_value, adc_times = load_adc(
+                    path,
+                    allowed_ndim=(3, 4) if origin == "background" else (4,),
+                )
             mode = sensor.fmcw.adc_mode
             if mode != "real" and not np.iscomplexobj(adc_value):
                 raise BundleValidationError(
@@ -1490,6 +1426,18 @@ class Bundle:
                 raise ValueError(
                     "motion.coordinate_frame must be world; normalize source coordinates before writing"
                 )
+            placement = motion.get("placement")
+            if placement is not None:
+                if not isinstance(placement, Mapping):
+                    raise ValueError("motion.placement must be an object")
+                _vec3(placement.get("position_m"), name="motion.placement.position_m")
+                yaw = placement.get("yaw_deg", 0.0)
+                if (
+                    isinstance(yaw, bool)
+                    or not isinstance(yaw, (int, float))
+                    or not np.isfinite(yaw)
+                ):
+                    raise ValueError("motion.placement.yaw_deg must be finite")
             if motion.get("parameters") is not None:
                 motion_path = safe_bundle_file(
                     root,
@@ -1549,6 +1497,8 @@ class Bundle:
         if scene is not None:
             if not isinstance(scene, Mapping):
                 raise ValueError("bundle.json scene must be an object")
+            if not isinstance(scene.get("metadata", {}), Mapping):
+                raise ValueError("bundle.json scene.metadata must be an object")
             if scene.get("file") is not None:
                 scene_path = safe_bundle_file(
                     root,
@@ -1664,6 +1614,25 @@ class Bundle:
         )
 
     @property
+    def scene_metadata(self) -> Mapping[str, Any]:
+        """Return scene metadata, including legacy environment sidecars."""
+        return ((self.descriptor or {}).get("scene") or {}).get("metadata", self.environment or {})
+
+    @property
+    def motion_placement(self) -> Mapping[str, Any] | None:
+        """Return placement for parameterized motion; evaluated meshes are placed already."""
+        placement = ((self.descriptor or {}).get("motion") or {}).get("placement")
+        if placement is not None:
+            return placement
+        environment = self.environment or {}
+        if "human_position_m" in environment:
+            return {
+                "position_m": environment["human_position_m"],
+                "yaw_deg": environment.get("human_yaw_deg", 0.0),
+            }
+        return None
+
+    @property
     def num_frames(self) -> int:
         return int(self.real_adc.shape[0])
 
@@ -1702,6 +1671,8 @@ class Bundle:
             values.add("motion-playback")
         if self.environment is not None:
             values.add("environment-metadata")
+        if self.scene_metadata:
+            values.add("scene-metadata")
         if self.scene_path is not None:
             values.add("scene")
         if self.target_mesh_path is not None:

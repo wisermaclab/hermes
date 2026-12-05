@@ -357,7 +357,7 @@ The GUI provides three workflows:
 - **Dynamic Scenes** runs the RT, PO, and Hybrid PO solvers for a prepared or
   uploaded room with AMASS-compatible poses or evaluated mesh motion.
 - **Bundle Comparison** validates a
-  [HERMES Bundle v1](https://github.com/wisermaclab/hermes/blob/main/validation/BUNDLE_SPEC.md),
+  [HERMES bundle](https://github.com/wisermaclab/hermes/blob/main/validation/BUNDLE_SPEC.md),
   explores its ADC and DSP products, and compares them with fresh or saved
   simulations.
 
@@ -430,12 +430,20 @@ and static obstruction. The cutoff is applied first, then the count cap;
 selection stays fixed throughout the run. This estimate is a selection proxy
 and does not bound the final coherent PO signal power.
 
-GUI exports are portable HERMES Bundle v1 archives containing the ADC products,
+GUI exports are portable HERMES Bundle v3 archives containing the ADC products,
 sensor and frame metadata, scene inputs, diagnostics, and reproducible
 experiment manifests. Dynamic exports retain each selected solver's ADC as
 `simulated_adc_<solver>.npz`, and Hybrid PO's separable terms (human PO,
 blocked room, and both coupling directions) in `hybrid_po_components.npz`;
 licensed model files are never embedded.
+
+Scene annotations are in `bundle.json/scene.metadata`, and parameterized human
+placement is in `motion.placement`. Each ADC NPZ contains the complete timing,
+waveform, physical array and IQ metadata needed for standalone DSP. Use
+`mmwave-adc-to-mat radar_adc.npz radar_adc.mat` for MATLAB export, with the
+optional `[matlab]` extra and `--format 7.3` for HDF5-based MAT output.
+Older v1/v2 bundles remain readable. See the
+[bundle contract](../validation/BUNDLE_SPEC.md) for the timing formula and migration.
 
 The launcher binds to `127.0.0.1` by default and protects each launch with a
 random password. Remote binding requires the explicit `--unsafe-allow-remote`
@@ -473,6 +481,48 @@ Dynamic Scenes defaults to **Empty room**, with the tutorial's metal floor
 and plasterboard walls and no furniture. The radar is at `(0, 0, 0)` m and the
 floor surface is at `z = -1.035` m, placing the radar 1035 mm above it. A standalone
 copy is available at [`data/scenes/empty_room.xml`](../data/scenes/empty_room.xml).
+
+### Blender scenes
+
+Use a Mitsuba/Sionna XML export with PLY meshes. The headless runner resolves
+each relative `filename` against the XML file's directory, so it works from
+another working directory:
+
+```bash
+hermes-human-room --scene /path/to/blender/scene.xml \
+  --motion /path/to/human_motion.npz --output room-bundle.zip
+```
+
+In the local GUI, upload a ZIP through **Static environment scene (.xml or .zip,
+optional)** when the scene has linked meshes. The ZIP contains exactly one XML
+scene and its assets, optionally inside a wrapping directory:
+
+```text
+scene.xml
+meshes/
+  floor.ply
+  walls.ply
+```
+
+The CLI also accepts this ZIP through `--scene`. Plain XML uploads are suitable
+for self-contained primitive scenes. GUI limits are 2 MiB for XML, 128 MiB for
+the ZIP, and 512 MiB total extracted assets. Archive paths and mesh references
+must stay inside the scene directory; XML includes are unsupported. Scene
+uploads retain their existing local-session restriction.
+
+The preview reads PLY (ASCII or binary) and OBJ triangle meshes with Mitsuba and
+applies each shape's `to_world` transform once. Room bounds include these meshes.
+The renderer bounds total preview geometry to two million vertices and four
+million triangles. Coordinates must match the radar/motion world frame in
+metres, and the XML must assign supported radio materials. Blender colors and
+optical materials do not define RF permittivity or conductivity.
+
+Exports retain relative references in `scene/scene.xml` and copy linked files
+to `scene/meshes/` (and any other referenced asset folders). Runtime absolute
+paths and temporary upload directories are not written into the scene XML in
+the bundle. The bundle can be moved and replayed after the source files are
+removed. The shared scene importer also preserves GUI ZIP uploads across theme
+reloads and keeps assets alive while results or jobs still use them.
 The furnished **Tutorial bedroom** remains available in the scene selector.
 **Human position → Use motion-file coordinates** preserves the file's positions
 and trajectory after coordinate conversion. Choose **Place manually** to set the

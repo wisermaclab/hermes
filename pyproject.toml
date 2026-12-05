@@ -49,6 +49,9 @@ Repository = "https://github.com/wisermaclab/hermes"
 Issues = "https://github.com/wisermaclab/hermes/issues"
 
 [project.optional-dependencies]
+matlab = [
+    "hdf5storage>=0.2.2,<0.3",
+]
 smpl = [
     "torch",
     "smplx",
@@ -78,6 +81,7 @@ mmwave-radial-velocity-diagnostic = "mmWaveRadar.diagnostics.radial_velocity_geo
 mmwave-validation-benchmark = "validation.cli:main"
 mmwave-check-bundle = "bundle_prepare.integrity:main"
 mmwave-prepare-bundle = "bundle_prepare.cli:main"
+mmwave-adc-to-mat = "bundle_prepare.matlab:main"
 hermes-gui = "mmWaveRadar.gui.cli:main"
 hermes-human-room = "mmWaveRadar.gui.scene_cli:main"
 hermes-release-validation = "validation.release:main"
@@ -115,6 +119,7 @@ bundle_prepare = ["data/static_target/*"]
     "tools/bundle_prepare/BRING_YOUR_OWN.md",
     "tools/bundle_prepare/ADAPTER_GUIDE.md",
 ]
+"share/doc/hermes-radar-sim/adc_converter" = ["tools/adc_converter/README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
