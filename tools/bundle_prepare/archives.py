@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from typing import BinaryIO
 import zipfile
 
 from .paths import portable_relative_path, safe_bundle_destination
@@ -32,7 +33,7 @@ class ZipExtractionLimits:
 
 
 def extract_bundle_zip(
-    source: Path,
+    source: str | Path | BinaryIO,
     destination: Path,
     *,
     limits: ZipResourceLimits | None = None,

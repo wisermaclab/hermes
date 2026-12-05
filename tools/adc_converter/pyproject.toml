@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-adc-tools"
+version = "0.2.0"
+description = "Standalone HERMES ADC NPZ reading and MATLAB conversion"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE", "LICENSE-DOCS-DATA", "NOTICE", "COMMERCIAL-LICENSING.md", "THIRD_PARTY_NOTICES.md"]
+dependencies = ["numpy>=1.26", "scipy>=1.14.1"]
+
+[project.optional-dependencies]
+matlab = ["hdf5storage>=0.2.2,<0.3"]
+
+[project.scripts]
+mmwave-adc-to-mat = "hermes_adc.matlab:main"
+
+[tool.setuptools]
+packages = ["hermes_adc"]
+include-package-data = false

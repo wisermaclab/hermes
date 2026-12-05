@@ -47,6 +47,15 @@ def test_config_prepares_relocatable_bundle_from_another_cwd(tmp_path, monkeypat
     assert check_bundle_integrity(moved)["valid"]
     assert loaded.bundle.scene_path.is_file()
     assert loaded.bundle.motion_path is None
+    from bundle_prepare.adc import load_adc_npz
+    from validation.channels import channel_virtual_positions_lambda
+
+    artifact = load_adc_npz(loaded.bundle.adc_paths[loaded.bundle.primary_adc_key])
+    pairs = artifact.arrays["channel_map"] + 1
+    expected_virtual = channel_virtual_positions_lambda(
+        loaded.bundle.sensor(), pairs[:, 0], pairs[:, 1]
+    )
+    np.testing.assert_array_equal(artifact.arrays["virtual_positions_lambda"], expected_virtual)
 
 
 def test_cli_packaged_example_and_channel_table(tmp_path, capsys):
@@ -409,7 +418,7 @@ def test_custom_array_and_tdm_subset_preserve_physical_labels_and_slot_timing(
         descriptor["target"] = {"mesh": "target.npz"}
         writer.write_json("bundle.json", descriptor)
     clip = Bundle.load(output)
-    assert clip.descriptor["schema_version"] == 2
+    assert clip.descriptor["schema_version"] == 3
     assert clip.sensor_config.fmcw.slow_time_interval == pytest.approx(150e-6)
     assert clip.sensor().fmcw.slow_time_interval == pytest.approx(150e-6)
     assert clip.sensor().hardware.num_tx == 2
@@ -568,6 +577,7 @@ def test_schema_checks_declared_environment_filename(tmp_path):
     prepare_from_config(config, output=output)
     descriptor = json.loads((output / "bundle.json").read_text())
     descriptor["environment"] = "placement.json"
+    descriptor["schema_version"] = 2  # Legacy sidecars remain schema-checked.
     (output / "bundle.json").write_text(json.dumps(descriptor))
     (output / "placement.json").write_text('{"human_position_m":[0,0]}')
     errors = collect_bundle_errors(output)
@@ -622,8 +632,9 @@ def test_diagnostics_constrain_known_target_and_warn_on_iq_conjugation(tmp_path)
     assert good["peak_u"] > 0 and good["peak_v"] > 0
     path = output / "radar_adc.npz"
     with np.load(path) as data:
-        adc, times = data["adc"].copy(), data["times"].copy()
-    np.savez(path, adc=adc.conj(), times=times)
+        arrays = {name: data[name].copy() for name in data.files}
+    arrays["adc"] = arrays["adc"].conj()
+    np.savez(path, **arrays)
     bad = diagnose_bundle(output, tmp_path / "bad", reference_position=[2, 0.5, 0.3])
     assert "adc.possible_iq_mirror" in {w["code"] for w in bad["warnings"]}
     assert "reference.range_mismatch" in {w["code"] for w in bad["warnings"]}

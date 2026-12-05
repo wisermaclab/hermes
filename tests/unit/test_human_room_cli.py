@@ -13,6 +13,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import zipfile
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -706,23 +707,26 @@ def test_real_mesh_po_run_exports_selected_frame_and_radar_metadata(tmp_path, cu
         arguments = ["--config", str(configuration)]
     assert scene_cli.main(arguments) == 0
     with zipfile.ZipFile(output) as bundle:
-        settings = json.loads(bundle.read("environment.json"))
         sensor = json.loads(bundle.read("sensor.json"))
         descriptor = json.loads(bundle.read("bundle.json"))
+        settings = descriptor["scene"]["metadata"]
+        assert "environment.json" not in bundle.namelist()
         frames = json.loads(bundle.read("frames.json"))["frames"]
         assert descriptor["primary_solver"] == "po"
         assert descriptor["adcs"]["po"]["path"] == "simulated_adc_po.npz"
         assert sensor["tx_schedule"] == "simultaneous"
-        assert settings["human_position_m"] == [2, 0.3, 0.1]
-        assert settings["human_yaw_deg"] == 30
-        assert settings["motion_time_window"]["start_s"] == pytest.approx(0.1)
+        assert descriptor["motion"]["placement"]["position_m"] == [2, 0.3, 0.1]
+        assert descriptor["motion"]["placement"]["yaw_deg"] == 30
+        assert descriptor["motion"]["time_window"]["start_s"] == pytest.approx(0.1)
         assert len(frames) == 1
         assert sensor["tx_indices_zero_based"] == [1]
         assert sensor["rx_indices_zero_based"] == [0, 3]
         if custom_scene:
-            assert bundle.read("scene.xml") == payload
+            assert ET.tostring(
+                ET.fromstring(bundle.read(descriptor["scene"]["file"]))
+            ) == ET.tostring(ET.fromstring(payload))
             assert settings["prepared_scene"] is None
-            assert settings["scene_source"] == "custom.xml"
+            assert descriptor["provenance"]["scene"]["scene_source"] == "custom.xml"
         with np.load(BytesIO(bundle.read("radar_adc.npz"))) as data:
             assert data["adc"].shape == (1, 16, 225, 2)
             assert np.isfinite(data["adc"]).all()

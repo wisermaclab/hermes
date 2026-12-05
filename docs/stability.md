@@ -20,6 +20,12 @@ explain why it is disabled instead of silently assigning new semantics. Writers
 must produce complete, unambiguous current conventions. New optional provenance
 fields do not change the meaning of existing fields.
 
+Current writers emit bundle schema v3 and standalone ADC metadata schema v1.
+V3 merges environment sidecars into scene metadata and motion placement, and
+requires complete acquisition snapshots in all ADC artifacts. V1/v2 reading
+retains its previous semantics. The NPZ-to-MAT converter consumes the standalone
+ADC contract and preserves data/coordinate arrays across the format conversion.
+
 ## Citation and release archive
 
 [CITATION.cff](../CITATION.cff) contains citation metadata. Cite the exact

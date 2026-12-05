@@ -467,7 +467,13 @@ class SessionWorkflow(Workflow[SessionContext]):
                 else self.context.encoded_upload(
                     self.context.human_room_scene_upload,
                     "scene.xml",
-                    _app._MAX_SCENE_XML_UPLOAD_BYTES,
+                    (
+                        _app._MAX_SCENE_ZIP_UPLOAD_BYTES
+                        if str(self.context.human_room_scene_upload.filename)
+                        .lower()
+                        .endswith(".zip")
+                        else _app._MAX_SCENE_XML_UPLOAD_BYTES
+                    ),
                 )
             ),
         }
@@ -1017,8 +1023,8 @@ class SessionWorkflow(Workflow[SessionContext]):
                 (
                     "scene_xml",
                     self.context.human_room_scene_upload,
-                    (".xml",),
-                    _app._MAX_SCENE_XML_UPLOAD_BYTES,
+                    (".xml", ".zip"),
+                    _app._MAX_SCENE_ZIP_UPLOAD_BYTES,
                 )
             )
         self.context.gui_session_state["restoring_uploads"] = True
@@ -1032,6 +1038,12 @@ class SessionWorkflow(Workflow[SessionContext]):
                 if decoded is None:
                     continue
                 filename, payload = decoded
+                if (
+                    name == "scene_xml"
+                    and filename.lower().endswith(".xml")
+                    and len(payload) > _app._MAX_SCENE_XML_UPLOAD_BYTES
+                ):
+                    continue
                 with param.parameterized.discard_events(widget):
                     widget.filename = filename
                     widget.value = payload
@@ -1044,12 +1056,14 @@ class SessionWorkflow(Workflow[SessionContext]):
         self.context.sync_human_position_bounds()
         self.context.refresh_result_validity()
 
-        if self.context.human_room_state.get("preview") is not None:
-            self.context.persist_gui_session()
-            return
-
         async def restore_dynamic_uploads():
-            await self.context.refresh_human_room_preview(mark_stale=False)
+            try:
+                await self.context.refresh_human_room_preview(mark_stale=False)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.context.human_room_status.object = (
+                    "**Dynamic input load failed:** " + _app._safe_markdown_code(str(exc))
+                )
+                return
             self.context.apply_pending_dynamic_frame_state(
                 self.context.gui_session_state["restored_state"]
             )

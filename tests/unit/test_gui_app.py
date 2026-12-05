@@ -1218,9 +1218,9 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
         next(
             widget
             for widget in tabs.select(pn.widgets.FileInput)
-            if widget.label == "Static environment scene (.xml, optional)"
+            if widget.label == "Static environment scene (.xml or .zip, optional)"
         ).accept
-        == ".xml"
+        == ".xml,.zip"
     )
     assert any(
         widget.label == "Licensed SMPL model directory"
@@ -1237,7 +1237,7 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
     scene_upload = next(
         widget
         for widget in dynamic_controls.select(pn.widgets.FileInput)
-        if widget.label == "Static environment scene (.xml, optional)"
+        if widget.label == "Static environment scene (.xml or .zip, optional)"
     )
     # Start and Stop sit in the page's run bar beside the run status.
     assert run_button not in dynamic_controls.select(pn.widgets.Button)
@@ -2098,7 +2098,8 @@ def test_stale_bundle_load_cannot_commit_after_selection_changes(monkeypatch):
     assert load_button.disabled is False
 
 
-def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
+@pytest.mark.parametrize("scene_zip", [False, True])
+def test_static_dynamic_controls_and_uploads_restore_across_theme_reload(scene_zip):
     application = build_app()
     tabs = application.main[0]
     storage = next(
@@ -2124,7 +2125,14 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     hybrid_po = widgets["Hybrid PO"]
     static_upload = widgets["Human mesh (.obj or .npz)"]
     motion_upload = widgets["AMASS-like human motion (.npz)"]
-    scene_upload = widgets["Static environment scene (.xml, optional)"]
+    scene_upload = widgets["Static environment scene (.xml or .zip, optional)"]
+    scene_filename = "room.zip" if scene_zip else "room.xml"
+    scene_payload = b'<scene version="3.0.0"/>'
+    if scene_zip:
+        archive_bytes = BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w") as archive:
+            archive.writestr("scene.xml", scene_payload)
+        scene_payload = archive_bytes.getvalue()
 
     changed_values = {
         static_range: 3.1,
@@ -2145,7 +2153,7 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     for widget, filename, payload in (
         (static_upload, "subject.obj", b"mesh bytes"),
         (motion_upload, "walk.npz", b"motion bytes"),
-        (scene_upload, "room.xml", b'<scene version="3.0.0"/>'),
+        (scene_upload, scene_filename, scene_payload),
     ):
         with param.parameterized.discard_events(widget):
             widget.filename = filename
@@ -2212,8 +2220,8 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     assert static_upload.value == b"mesh bytes"
     assert motion_upload.filename == "walk.npz"
     assert motion_upload.value == b"motion bytes"
-    assert scene_upload.filename == "room.xml"
-    assert scene_upload.value == b'<scene version="3.0.0"/>'
+    assert scene_upload.filename == scene_filename
+    assert scene_upload.value == scene_payload
 
 
 @pytest.mark.parametrize(
@@ -2915,7 +2923,7 @@ def test_remote_gui_locks_and_enforces_server_side_inputs(monkeypatch):
     }
 
     smpl_dir = widgets["Licensed SMPL model directory"]
-    scene_upload = widgets["Static environment scene (.xml, optional)"]
+    scene_upload = widgets["Static environment scene (.xml or .zip, optional)"]
     assert smpl_dir.disabled is True
     assert scene_upload.disabled is True
 
@@ -3240,7 +3248,7 @@ def test_manual_position_limits_follow_scene_without_clipping_file_motion(monkey
     scene_upload = next(
         widget
         for widget in tabs.select(pn.widgets.FileInput)
-        if widget.label == "Static environment scene (.xml, optional)"
+        if widget.label == "Static environment scene (.xml or .zip, optional)"
     )
     scene_xml = b"""<scene version="2.1.0">
         <shape type="cube" id="floor"><transform name="to_world">
@@ -3326,12 +3334,26 @@ def test_custom_scene_restore_keeps_position_until_its_bounds_are_loaded(monkeyp
             <scale x="0.1" y="3" z="6"/><translate x="14" y="20" z="4"/>
         </transform></shape>
     </scene>"""
-    storage.loaded_uploads = {
-        "scene_xml": {
-            "filename": "large-room.xml",
-            "payload": base64.b64encode(scene_xml).decode("ascii"),
+    restore_callback = next(
+        watcher.fn
+        for watcher in storage.param.watchers["loaded_uploads"]["value"]
+        if watcher.fn.__name__ == "restore_gui_uploads"
+    )
+
+    async def restore_and_wait_for_scene():
+        storage.loaded_uploads = {
+            "scene_xml": {
+                "filename": "large-room.xml",
+                "payload": base64.b64encode(scene_xml).decode("ascii"),
+            }
         }
-    }
+        task = _callback_scope(restore_callback).nonlocals["gui_session_state"][
+            "dynamic_restore_task"
+        ]
+        assert task is not None
+        await task
+
+    asyncio.run(restore_and_wait_for_scene())
     x, y, z = _numeric_controls(tabs, "dynamic-position").values()
     assert (x.value, y.value, z.value) == (10.0, 20.0, 5.0)
     assert [(widget.start, widget.end) for widget in (x, y, z)] == [
@@ -3943,7 +3965,7 @@ def test_angle_fft_defaults_to_target_centroid_and_compares_rt_po():
     ):
         mean = next(trace for trace in range_figure.data if trace.name == name)
         expected_mean = 10.0 * np.log10(np.maximum(power.mean(axis=-1), np.finfo(float).tiny))
-        expected_mean[expected_mean < -80.0] = np.nan
+        expected_mean[power.mean(axis=-1) <= 0.0] = np.nan
         np.testing.assert_allclose(mean.y, expected_mean, equal_nan=True)
     assert len(range_figure.data) == 2
     assert range_figure.layout.height == 330
@@ -4932,7 +4954,22 @@ def test_selecting_human_uses_internal_default_mesh():
     )
 
 
-def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
+@pytest.fixture
+def direct_scene_export(monkeypatch):
+    from bundle_prepare import scene
+
+    original = scene.merge_environment
+
+    def check(root, descriptor):
+        assert descriptor["schema_version"] == 3
+        assert "environment" not in descriptor
+        assert not (root / "environment.json").exists()
+        return original(root, descriptor)
+
+    monkeypatch.setattr(scene, "merge_environment", check)
+
+
+def test_gui_export_is_a_loadable_static_target_bundle(tmp_path, direct_scene_export):
     result = run_static_target_experiment(
         target_type="plate",
         yaw_deg=0.0,
@@ -4958,12 +4995,12 @@ def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
             "simulated_adc_po.npz",
             "target_mesh.npz",
             "target.obj",
-            "scene.xml",
+            "scene/scene.xml",
             "experiment_manifest.json",
         }.issubset(archive.namelist())
         # The target is indexed separately; the environment must not retain a
         # second copy that would be traced again during re-simulation.
-        assert b'type="obj"' not in archive.read("scene.xml")
+        assert b'type="obj"' not in archive.read("scene/scene.xml")
         sensor = json.loads(archive.read("sensor.json"))
         assert sensor["orientation_deg"] == [8.0, -3.0, 5.0]
         assert sensor["pattern_mode"] == "cosine"
@@ -4971,9 +5008,12 @@ def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
         assert sensor["tx_indices_zero_based"] == [1]
         assert sensor["rx_indices_zero_based"] == [0, 2]
         summary = json.loads(archive.read("bundle_summary.json"))
-        environment = json.loads(archive.read("environment.json"))
+        descriptor = json.loads(archive.read("bundle.json"))
+        environment = descriptor["scene"]["metadata"]
+        assert "environment.json" not in archive.namelist()
         assert summary["target_position_m"] == [2.0, -0.25, 0.5]
-        assert environment["target_anchor_m"] == [2.0, -0.25, 0.5]
+        assert descriptor["target"]["anchor_m"] == [2.0, -0.25, 0.5]
+        assert "target_anchor_m" not in environment
         with np.load(
             BytesIO(archive.read("solver_diagnostics.npz")),
             allow_pickle=False,
@@ -5024,7 +5064,7 @@ def test_prepared_room_export_preserves_rough_wall_scattering(preset):
     ) == pytest.approx(0.2)
 
 
-def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
+def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path, direct_scene_export):
     vertices = np.asarray(
         [
             [
@@ -5072,6 +5112,13 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         },
         scene_xml=custom_scene,
         scene_source_name="lab.xml",
+        motion_coordinate_settings={
+            "up_axis": "+z",
+            "forward_axis": "+x",
+            "handedness": "right",
+            "length_unit": "m",
+            "source_to_radar_matrix": np.eye(3).tolist(),
+        },
     )
     radar_parameters = {
         "position_m": [0.0, 0.0, 0.0],
@@ -5175,8 +5222,7 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
             "human_motion.npz",
             "amass_sequence.npz",
             "target.obj",
-            "scene.xml",
-            "environment.json",
+            "scene/scene.xml",
             "experiment_manifest.json",
             "experiment_manifest_hybrid_po.json",
             "experiment_manifest_rt.json",
@@ -5207,7 +5253,9 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         assert "primary_simulation_mode" not in descriptor
         assert descriptor["motion"] == {
             "evaluated_mesh": "human_motion.npz",
+            "coordinate_settings": preview.motion_coordinate_settings,
             "parameters": "amass_sequence.npz",
+            "placement": {"position_m": [1.5, 0.2, 0.1], "yaw_deg": 20.0},
             "time_window": {
                 "start_s": pytest.approx(1.0 / 30.0),
                 "end_s": pytest.approx(0.04),
@@ -5234,18 +5282,22 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         frames = json.loads(archive.read("frames.json"))
         assert "source_motion_frame_index" not in frames["frames"][0]
         assert frames["frames"][0]["motion_time_s"] == pytest.approx(1.0 / 30.0)
-        assert archive.read("scene.xml") == custom_scene
+        assert archive.read("scene/scene.xml") == custom_scene
         with np.load(
             BytesIO(archive.read("amass_sequence.npz")),
             allow_pickle=False,
         ) as motion:
             assert motion["poses"].shape == (2, 72)
-        environment = json.loads(archive.read("environment.json"))
+        descriptor = json.loads(archive.read("bundle.json"))
+        environment = descriptor["scene"]["metadata"]
+        assert "environment.json" not in archive.namelist()
         assert environment["scene_editable"] is False
-        assert environment["motion_mesh"] == "human_motion.npz"
-        assert environment["motion_parameters"] == "amass_sequence.npz"
-        assert environment["scene_source"] == "lab.xml"
-        assert environment["motion_time_window"] == {
+        assert descriptor["motion"]["evaluated_mesh"] == "human_motion.npz"
+        assert descriptor["motion"]["parameters"] == "amass_sequence.npz"
+        assert descriptor["provenance"]["scene"]["scene_source"] == "lab.xml"
+        assert descriptor["provenance"]["motion"]["source"] == "test_motion.npz"
+        assert "motion_coordinate_settings" not in descriptor["provenance"]["scene"]
+        assert descriptor["motion"]["time_window"] == {
             "start_s": pytest.approx(1.0 / 30.0),
             "end_s": pytest.approx(0.04),
         }
@@ -5542,11 +5594,11 @@ def test_channel_profile_panels_preserve_each_channel_and_selected_frame():
         assert "xaxis2" not in figure.layout.to_plotly_json()
         for channel, trace in enumerate(figure.data):
             expected = 10 * np.log10(np.maximum(power[frame, :, channel], 1e-30))
-            expected[expected < -80] = np.nan
+            expected[power[frame, :, channel] <= 0.0] = np.nan
             np.testing.assert_allclose(trace.y, expected, equal_nan=True)
             assert not trace.connectgaps
     assert figures[0].layout.yaxis.range == figures[1].layout.yaxis.range
-    assert figures[0].layout.yaxis.range[0] == -80
+    assert figures[0].layout.yaxis.range[0] < -90
 
 
 def test_static_channel_panels_label_physical_pairs_in_stored_order():
@@ -5579,7 +5631,7 @@ def test_static_channel_panels_label_physical_pairs_in_stored_order():
     np.testing.assert_allclose(figures[1].data[2].y, 10 * np.log10(0.1 * power[:, 2]))
 
 
-def test_static_profile_restores_single_axes_with_mean_power_and_the_floor():
+def test_static_profile_preserves_weak_channel_means_on_single_axes():
     po = np.asarray([[1e-4, 1e-6], [1e-9, 0.0], [1e-8, 1e-8], [1e-3, 1e-5]])
     result = SimpleNamespace(
         ranges_m=np.arange(4),
@@ -5596,12 +5648,11 @@ def test_static_profile_restores_single_axes_with_mean_power_and_the_floor():
     assert figure.layout.height == 330
     po_traces = [trace for trace in figure.data if trace.name == "Physical optics (PO)"]
     expected_mean = 10.0 * np.log10(po.mean(axis=-1))
-    expected_mean[expected_mean < -80.0] = np.nan
     np.testing.assert_allclose(po_traces[0].y, expected_mean, equal_nan=True)
     assert len(po_traces) == 1
     assert po_traces[0].y[2] == pytest.approx(-80.0)
     assert not po_traces[0].connectgaps
-    assert figure.layout.yaxis.range[0] == -80.0
+    assert figure.layout.yaxis.range[0] < np.min(expected_mean - 10.0)
 
 
 def test_dynamic_profiles_overlay_component_channel_means_on_single_axes():
@@ -5623,7 +5674,7 @@ def test_dynamic_profiles_overlay_component_channel_means_on_single_axes():
     assert "xaxis2" not in figure.layout.to_plotly_json()
 
 
-def test_bundle_profiles_normalize_the_channel_mean_and_mask_the_floor():
+def test_bundle_profiles_normalize_the_channel_mean_and_preserve_weak_returns():
     channels = np.asarray([[1, 0.01], [1e-9, 0.0], [1e-8, 1e-5]])
     products = SimpleNamespace(
         channel_range_profile_power=channels,
@@ -5641,9 +5692,66 @@ def test_bundle_profiles_normalize_the_channel_mean_and_mask_the_floor():
     measured = [trace for trace in figure.data if trace.name == "Measured"]
     assert len(measured) == 1
     expected = 10 * np.log10(channels.mean(axis=-1) / channels.mean(axis=-1).max())
-    expected[expected < -80] = np.nan
     np.testing.assert_allclose(measured[0].y, expected, equal_nan=True)
-    assert figure.layout.yaxis.range == (-80.0, 0.0)
+    assert figure.layout.yaxis.range[0] < np.min(expected)
+    assert figure.layout.yaxis.range[1] == 0.0
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("plot_template", ["plotly_dark", "plotly_white"])
+def test_weak_profile_curves_are_complete_and_use_stable_axes_across_frames(
+    relative, plot_template
+):
+    power = np.array([[1e-4, 1e-12, 1e-5], [1e-8, 1e-20, 1e-9]])[:, :, None]
+    series = [
+        ("PO", "blue", np.arange(3), power),
+        ("Hybrid PO", "orange", np.arange(3), power * 1e-6),
+    ]
+    figures = [
+        gui_app_module._mean_range_profile_figure(
+            series,
+            go,
+            title="Range profile comparison",
+            plot_template=plot_template,
+            relative=relative,
+            frame_index=frame,
+        )
+        for frame in range(2)
+    ]
+    assert figures[0].layout.yaxis.range == figures[1].layout.yaxis.range
+    lower, upper = figures[0].layout.yaxis.range
+    for frame, figure in enumerate(figures):
+        for trace, (_, _, _, values) in zip(figure.data, series):
+            expected = 10.0 * np.log10(values[frame, :, 0])
+            if relative:
+                expected -= 10.0 * np.log10(values.max())
+            np.testing.assert_allclose(trace.y, expected)
+            assert np.all(np.isfinite(trace.y))
+            assert lower < expected.min()
+            assert upper >= expected.max()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_profile_gaps_only_mask_nonpositive_or_invalid_powers(relative):
+    power = np.array([1e-10, 1e-20, 0.0, -1.0, np.nan, np.inf])
+    with np.errstate(divide="raise", invalid="raise"):
+        db = gui_app_module._range_profile_db(power, relative=relative)
+    expected = np.array([-100.0, -200.0]) + (100.0 if relative else 0.0)
+    np.testing.assert_allclose(db[:2], expected)
+    assert np.all(np.isnan(db[2:]))
+    lower, upper = gui_app_module._range_profile_db_limits([db], relative=relative)
+    assert np.isfinite([lower, upper]).all()
+    assert lower < expected.min()
+    assert upper >= expected.max()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_empty_signal_profiles_keep_finite_display_limits(relative):
+    db = gui_app_module._range_profile_db(np.array([0.0, np.nan, np.inf]), relative=relative)
+    assert np.all(np.isnan(db))
+    lower, upper = gui_app_module._range_profile_db_limits([db], relative=relative)
+    assert np.isfinite([lower, upper]).all()
+    assert lower < upper
 
 
 def test_bundle_profile_frame_controls_show_one_frame_and_follow_adc_selection():

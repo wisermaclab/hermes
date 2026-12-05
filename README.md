@@ -69,6 +69,27 @@ Detailed settings and runtime behavior are in the [user guide](docs/user_guide.m
 See also [API and bundle stability](docs/stability.md),
 [contributing](CONTRIBUTING.md), and [issue reporting](https://github.com/wisermaclab/hermes/issues).
 
+## Scenes, bundles and MATLAB
+
+- **Blender scenes:** load a Mitsuba/Sionna export as its XML file plus mesh
+  folder, or as one ZIP, in the GUI or with `hermes-human-room --scene`. See
+  [Blender scenes](docs/user_guide.md#blender-scenes).
+- **Bundles:** exports follow the [bundle specification](validation/BUNDLE_SPEC.md)
+  (schema v3; v1/v2 bundles still load). See
+  [bundle preparation](tools/bundle_prepare/README.md) to build one from your
+  own capture.
+- **MATLAB:** each ADC `.npz` carries its own timing, waveform, array geometry
+  and IQ conventions, so it converts on its own:
+
+  ```bash
+  mmwave-adc-to-mat radar_adc.npz radar_adc.mat
+  ```
+
+  To convert without installing the simulator, use the
+  [standalone converter](tools/adc_converter/README.md). MAT v7.3 needs
+  `pip install 'hdf5storage>=0.2.2,<0.3'` and `--format 7.3`; for an input array
+  over 2 GiB, also raise the reader limit, for example `--max-array-gib 8`.
+
 ## Citation
 
 If you use HERMES in your research, please cite our demo paper:

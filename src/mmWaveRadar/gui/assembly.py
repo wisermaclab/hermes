@@ -1441,12 +1441,12 @@ class AppBuilder:
             value="empty_room",
         )
         self.context.human_room_scene_upload = self.context.pn.widgets.FileInput(
-            label="Static environment scene (.xml, optional)",
-            accept=".xml",
+            label="Static environment scene (.xml or .zip, optional)",
+            accept=".xml,.zip",
             stylesheets=[_app._file_input_stylesheet(self.context.plot_template, compact=False)],
             description=(
-                "Disabled for remotely bound sessions because scene XML can "
-                "reference server-side assets. Local uploads are limited to 2 MiB."
+                "XML (up to 2 MiB), or a ZIP (up to 128 MiB) containing one XML "
+                "and its meshes/assets. Disabled for remotely bound sessions."
             ),
             disabled=self.context.remote_access,
         )

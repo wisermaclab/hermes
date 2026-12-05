@@ -352,8 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--scene",
         dest="scene_xml",
         type=Path,
-        metavar="XML",
-        help="environment XML overriding the tutorial bedroom",
+        metavar="XML_OR_ZIP",
+        help="environment XML (with adjacent assets) or scene ZIP overriding the prepared scene",
     )
     parser.add_argument("--room-preset", dest="room_preset", choices=PREPARED_ROOM_PRESETS)
     parser.add_argument(

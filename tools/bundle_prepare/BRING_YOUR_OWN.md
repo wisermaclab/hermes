@@ -55,6 +55,10 @@ Validation extracts ZIP assets temporarily for the run and leaves the source
 archive unchanged. The Python `mmWaveRadar.measurements.load_bundle()` API also
 loads either representation.
 
+Each ADC file in the bundle is self-contained. To open one in MATLAB, extract
+`radar_adc.npz` and run `mmwave-adc-to-mat radar_adc.npz radar_adc.mat`; see
+[MATLAB conversion](../../validation/BUNDLE_SPEC.md#matlab-conversion).
+
 ## Replace the synthetic inputs with a capture
 
 Decode your recorder's raw files into a pickle-free NumPy archive with numeric

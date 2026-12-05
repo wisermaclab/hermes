@@ -105,7 +105,8 @@ versions users install.
 | `matplotlib` | Plotting and diagnostic figures. | Not vendored. |
 | `Pillow` | Preview-image generation for optional environment fitting. | Not vendored. |
 | `typing-extensions` | Python typing backports. | Not vendored. |
-| `jsonschema` | Draft 2020-12 validation of the normative HERMES Bundle v1 contract. | Not vendored. |
+| `jsonschema` | Draft 2020-12 validation of the normative HERMES bundle contract. | Not vendored. |
+| `hdf5storage`, `h5py` | Optional MATLAB v7.3 export (`[matlab]` extra); HDF5-backed storage. | Optional, not vendored; upstream licenses apply. |
 | `torch`, `smplx` | Optional AMASS/SMPL conversion support. | Optional; model data is not included. |
 | `jupyter`, `ipywidgets`, `pythreejs` | Optional notebook workflows. | Optional, not vendored. |
 | `panel`, `plotly` | Optional local GUI framework and interactive plotting. | Optional, not vendored. |

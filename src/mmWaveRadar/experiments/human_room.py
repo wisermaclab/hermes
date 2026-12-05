@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import time
 from typing import Callable, Mapping
-import xml.etree.ElementTree as ET
 
 import numpy as np
 
@@ -66,6 +65,7 @@ from ..tutorial_support import (
     prepared_room_scene_xml_for_boxes,
 )
 from ..simulation.subarray import local_array_groups
+from ..scene_io import load_scene_xml as _load_scene_source
 from ..naming import (
     SOLVERS,
     reject_removed_arguments,
@@ -720,31 +720,8 @@ def load_scene_xml(
     *,
     filename: str | None = None,
 ) -> tuple[bytes, str]:
-    """Load and minimally validate a UTF-8 Sionna/Mitsuba scene document."""
-
-    inferred_name = filename
-    if inferred_name is None and isinstance(source, (str, Path)):
-        inferred_name = Path(source).name
-    if Path(inferred_name or "scene.xml").suffix.casefold() != ".xml":
-        raise ValueError("dynamic scene must be an .xml file")
-    if isinstance(source, (str, Path)):
-        path = Path(source)
-        if path.stat().st_size > _MAX_SCENE_XML_BYTES:
-            raise ValueError("scene XML exceeds the 8 MiB size limit")
-        payload = path.read_bytes()
-    elif isinstance(source, BytesIO):
-        payload = source.getvalue()
-    else:
-        payload = bytes(source)
-    if len(payload) > _MAX_SCENE_XML_BYTES:
-        raise ValueError("scene XML exceeds the 8 MiB size limit")
-    try:
-        root = ET.fromstring(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ET.ParseError) as exc:
-        raise ValueError("scene XML must be well-formed UTF-8") from exc
-    if root.tag.rsplit("}", maxsplit=1)[-1] != "scene":
-        raise ValueError("scene XML root element must be <scene>")
-    return payload, Path(inferred_name or "scene.xml").name
+    """Load XML or an XML/assets ZIP, resolving filenames beside the source XML."""
+    return _load_scene_source(source, filename=filename, max_xml_bytes=_MAX_SCENE_XML_BYTES)
 
 
 def prepared_room_boxes(

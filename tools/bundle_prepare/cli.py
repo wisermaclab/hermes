@@ -210,8 +210,12 @@ def _prepare_bundle(
         writer.write_json("frames.json", records)
         writer.write_npz("radar_adc.npz", adc=normalize(adc), times=times)
         if "background_adc" in config:
-            background, _ = load_adc(path("background_adc"), allowed_ndim=(3, 4))
-            writer.write_npz("background_adc.npz", adc=normalize(background))
+            background, background_times = load_adc(path("background_adc"), allowed_ndim=(3, 4))
+            writer.write_npz(
+                "background_adc.npz",
+                adc=normalize(background),
+                **({"times": background_times} if background_times is not None else {}),
+            )
             descriptor["adcs"]["background"] = {
                 "path": "background_adc.npz",
                 "origin": "background",
@@ -234,7 +238,7 @@ def _prepare_bundle(
                 path("target_material")
             )
         if "scene" in config:
-            descriptor["scene"] = writer.add_scene(path("scene"))
+            descriptor["scene"] = writer.add_scene(path("scene"), preserve_layout=True)
         if environment:
             descriptor["environment"] = "environment.json"
             writer.write_json("environment.json", environment)
