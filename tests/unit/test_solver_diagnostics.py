@@ -266,7 +266,7 @@ def test_prepared_room_motion_is_radar_relative():
     assert preview.source_name == "motion.npz"
 
 
-def test_empty_room_matches_tutorial_structure_and_materials():
+def test_empty_room_uses_the_tutorial_structure_with_a_concrete_floor():
     boxes = prepared_room_boxes("empty_room")
     tutorial = {box["id"]: box for box in prepared_room_boxes("tutorial_bedroom")}
     assert {box["id"] for box in boxes} == {
@@ -277,7 +277,10 @@ def test_empty_room_matches_tutorial_structure_and_materials():
     }
     for box in boxes:
         assert box["scale"] == tutorial[box["id"]]["scale"]
-        assert box["material_id"] == tutorial[box["id"]]["material_id"]
+        expected_material = (
+            "mat-concrete" if box["id"] == "floor" else tutorial[box["id"]]["material_id"]
+        )
+        assert box["material_id"] == expected_material
     floor = next(box for box in boxes if box["id"] == "floor")
     assert floor["translate"][2] + floor["scale"][2] == pytest.approx(-1.035)
 

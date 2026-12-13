@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 from types import ModuleType
 from typing import Any, Callable, Generic, TypeVar, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..scene_editor import SceneEditor
     from panel import layout, pane, widgets
     from panel.template import FastListTemplate
     from .contexts import (
@@ -86,8 +88,14 @@ class ApplicationContext:
     cosine_3db_beamwidth: RequiredFloatInput
     current_comparison_signature: Callable[..., Any]
     current_dynamic_radar_orientation: Callable[..., Any]
+    current_dynamic_radar_position: Callable[..., Any]
     current_human_position: Callable[..., Any]
     current_human_room_scene: Callable[..., Any]
+    prepare_human_room_scene: Callable[..., Any]
+    current_scene_input_key: Callable[..., Any]
+    current_scene_upload: Callable[..., Any]
+    restore_scene_upload: Callable[..., Any]
+    report_human_room_preview_error: Callable[..., Any]
     current_human_room_source: Callable[..., Any]
     current_motion_cache_key: Callable[..., Any]
     current_motion_coordinate_arguments: Callable[..., Any]
@@ -124,6 +132,7 @@ class ApplicationContext:
     human_room_diagnostics_status: pane.Markdown
     human_room_diffuse: RequiredFloatInput
     human_room_download: widgets.FileDownload
+    human_room_download_status: pane.Markdown
     human_room_end_time: RequiredFloatInput
     human_room_floor_status: pane.Markdown
     human_room_frame_counter: widgets.StaticText
@@ -138,6 +147,7 @@ class ApplicationContext:
     human_room_results: layout.Column
     human_room_run_input_widgets: tuple[widgets.Widget, ...]
     human_room_scene: pane.Plotly
+    human_room_scene_figure: Callable[..., Any]
     human_room_scene_upload: widgets.FileInput
     human_room_smpl_model_dir: widgets.TextInput
     human_room_solver_checkboxes: dict[str, widgets.Checkbox]
@@ -248,6 +258,7 @@ class ApplicationContext:
     plot_template: str
     pn: ModuleType
     po_adaptive_visibility: widgets.Checkbox
+    po_wideband: widgets.Checkbox
     po_area_fraction: RequiredFloatInput
     po_curvature: RequiredFloatInput
     po_integration_mode: widgets.Select
@@ -307,6 +318,7 @@ class ApplicationContext:
     rt_visibility_fade: RequiredIntInput
     rt_visibility_refresh: RequiredIntInput
     run_human_room: widgets.Button
+    scene_import_retry: widgets.Button
     run_human_room_diagnostics_button: widgets.Button
     rx_antennas: widgets.MultiChoice
     sampling_frequency: RequiredFloatInput
@@ -362,6 +374,8 @@ class ApplicationContext:
     uploaded_simulated_paths: set[str]
     widget_values: Callable[..., Any]
     yaw: RequiredFloatInput
+    scene_editor: SceneEditor | None
+    scene_import_cancel: Event
 
     __slots__ = tuple(__annotations__)
 

@@ -12,6 +12,7 @@ from ..radar import FMCWConfig, RadarHardware, RadarSensor, get_ti_board_spec
 @dataclass(frozen=True, kw_only=True)
 class RadarSettings:
     board_model: str = "IWR6843AOPEVM"
+    position_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
     orientation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
     antenna_pattern_mode: str = "cosine"
     cosine_3db_beamwidth_deg: float = 60.0
@@ -32,6 +33,9 @@ class RadarSettings:
 
 def build_radar(settings: RadarSettings, *, name: str = "radar") -> RadarSensor:
     board = get_ti_board_spec(settings.board_model)
+    position = np.asarray(settings.position_m, dtype=float)
+    if position.shape != (3,) or not np.all(np.isfinite(position)):
+        raise ValueError("radar position must be three finite values in metres")
     orientation = np.asarray(settings.orientation_deg, dtype=float)
     if orientation.shape != (3,) or not np.all(np.isfinite(orientation)):
         raise ValueError("radar orientation angles must be three finite values")
@@ -77,7 +81,7 @@ def build_radar(settings: RadarSettings, *, name: str = "radar") -> RadarSensor:
         name=name,
         hardware=hardware,
         fmcw=fmcw,
-        position=(0, 0, 0),
+        position=tuple(position),
         orientation=tuple(np.deg2rad(orientation)),
         tx_power_dbm=board.tx_power_dbm,
     )

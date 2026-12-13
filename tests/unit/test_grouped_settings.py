@@ -116,8 +116,15 @@ def test_settings_defaults_match_legacy_contract(factory, legacy, excluded):
             assert values[name] == parameter.default, name
 
 
-def test_human_settings_preserve_motion_clock_channel_subset_and_frame_products():
+@pytest.mark.parametrize("wideband", [False, True])
+def test_human_settings_preserve_motion_clock_channel_subset_and_frame_products(wideband):
     settings = human_settings()
+    settings = replace(
+        settings,
+        solver=replace(
+            settings.solver, po=replace(settings.solver.po, po_wideband_integration=wideband)
+        ),
+    )
     actual = simulate_human_room(settings)
     legacy = run_human_room_experiment(**settings.as_keywords())
     assert actual.adc.shape == (2, 2, 16, 2)
@@ -128,9 +135,11 @@ def test_human_settings_preserve_motion_clock_channel_subset_and_frame_products(
         actual.preview.mesh_sequence.times, legacy.preview.mesh_sequence.times
     )
     assert actual.manifest.radar.parameters == legacy.manifest.radar.parameters
+    assert actual.manifest.solver.parameters["po_wideband_integration"] is wideband
 
 
-def test_static_settings_preserve_geometry_waveform_and_po_amplitude():
+@pytest.mark.parametrize("wideband", [False, True])
+def test_static_settings_preserve_geometry_waveform_and_po_amplitude(wideband):
     settings = StaticTargetSettings(
         radar=RadarSettings(
             carrier_frequency_hz=61e9,
@@ -142,7 +151,10 @@ def test_static_settings_preserve_geometry_waveform_and_po_amplitude():
             selected_rx_indices=(1, 3),
         ),
         solver=StaticTargetSolverSettings(
-            po=StaticPOSettings(po_integration_mode="face_centroid"),
+            po=StaticPOSettings(
+                po_integration_mode="parent_face_far_field_analytic",
+                po_wideband_integration=wideband,
+            ),
             rt=StaticRayTracingSettings(rt_samples_per_source=256, rt_max_paths_per_source=256),
         ),
     )
@@ -151,6 +163,7 @@ def test_static_settings_preserve_geometry_waveform_and_po_amplitude():
     np.testing.assert_array_equal(actual.vertices, legacy.vertices)
     np.testing.assert_allclose(actual.po_adc, legacy.po_adc, rtol=1e-12, atol=1e-18)
     assert actual.sensor_parameters["fmcw"] == legacy.sensor_parameters["fmcw"]
+    assert actual.manifest.solver.parameters["po_wideband_integration"] is wideband
 
 
 @pytest.mark.parametrize(

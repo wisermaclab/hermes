@@ -167,6 +167,8 @@ class _POChannelInputs:
 
     @property
     def max_frequency_offset_hz(self):
+        if not self.config.po_wideband_integration:
+            return None
         fmcw = self.radar.fmcw
         return fmcw.slope * (fmcw.num_adc_samples - 1) / fmcw.sampling_frequency
 
@@ -2890,6 +2892,7 @@ class _POFrameRun:
                 "time": float(self.fmcw.chirp_time(0, 0)),
                 "reason": "po",
                 "po_visibility_samples_per_face": self.config.po_visibility_samples_per_face,
+                "po_wideband_integration": self.config.po_wideband_integration,
                 "po_refresh_frames": self.config.po_refresh_frames,
                 "po_refresh_on_phase_error_rad": self.config.po_refresh_on_phase_error_rad,
                 "po_refresh_on_normal_deg": self.config.po_refresh_on_normal_deg,

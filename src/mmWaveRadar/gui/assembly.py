@@ -29,6 +29,8 @@ class AppBuilder:
         )
 
         self.context = ApplicationContext()
+        self.context.scene_editor = None
+        self.context.scene_import_cancel = _app.threading.Event()
         self._application = ApplicationWorkflow(self.context)
         self._settings = SettingsWorkflow(self.context)
         self._radar = RadarWorkflow(self.context)
@@ -96,6 +98,10 @@ class AppBuilder:
                 "Face centroid (fast approximation)": "face_centroid",
             },
             value=_app._SOLVER_SETTINGS_DEFAULTS["po_integration_mode"],
+        )
+        self.context.po_wideband = self.context.pn.widgets.Checkbox(
+            label="Wideband PO",
+            value=_app._SOLVER_SETTINGS_DEFAULTS["po_wideband_integration"],
         )
         self.context.po_phase_span = self.context.pn.widgets.FloatInput(
             label="PO subdivision phase span [rad]",
@@ -389,6 +395,7 @@ class AppBuilder:
             "array_tx_groups": self.context.array_tx_groups,
             "array_rx_groups": self.context.array_rx_groups,
             "po_integration_mode": self.context.po_integration_mode,
+            "po_wideband_integration": self.context.po_wideband,
             "po_quadrature_phase_span_scale_rad": self.context.po_phase_span,
             "po_curvature_error_rad": self.context.po_curvature,
             "po_quadrature_max_refinement_depth": self.context.po_refinement_depth,
@@ -512,6 +519,7 @@ class AppBuilder:
                 _app._settings_grid(
                     self.context.pn,
                     self.context.po_integration_mode,
+                    self.context.po_wideband,
                     self.context.po_phase_span,
                     self.context.po_curvature,
                     self.context.po_refinement_depth,
@@ -932,6 +940,7 @@ class AppBuilder:
             antenna_pattern_mode=self.context.antenna_pattern.value,
             cosine_3db_beamwidth_deg=self.context.cosine_3db_beamwidth.value,
             po_integration_mode=self.context.po_integration_mode.value,
+            po_wideband_integration=self.context.po_wideband.value,
             po_quadrature_phase_span_scale_rad=self.context.po_phase_span.value,
             po_curvature_error_rad=self.context.po_curvature.value,
             po_quadrature_max_refinement_depth=self.context.po_refinement_depth.value,
@@ -1260,8 +1269,7 @@ class AppBuilder:
                 '<div class="hermes-settings-title" role="heading" aria-level="2">'
                 "Settings</div>"
                 '<p class="hermes-settings-sub">Edits take effect together when '
-                "you Apply. Bundle Comparison uses the radar and solver settings "
-                "stored in its primary bundle.</p>",
+                "you Apply.</p>",
                 sizing_mode="stretch_width",
                 margin=(0, 10),
             ),
@@ -1450,6 +1458,12 @@ class AppBuilder:
             ),
             disabled=self.context.remote_access,
         )
+        self.context.scene_import_retry = self.context.pn.widgets.Button(
+            label="Retry scene import",
+            visible=False,
+            sizing_mode="stretch_width",
+        )
+        self.context.scene_import_retry.on_click(self._human_room.retry_scene_import)
         self.context.default_amass_motion = _app._default_amass_motion_path()
         self.context.default_model_dir = _app._default_smpl_model_dir()
         self.human_room_upload_help = (
@@ -1547,7 +1561,7 @@ class AppBuilder:
             step=0.01,
             format="0.00[0]",
             value=1.6,
-            description="Range-forward position.",
+            description="First-pose bounding-box centre along room X.",
         )
         self.context.human_room_y = self.context.compact_numeric(
             "Y [m]",
@@ -1556,7 +1570,7 @@ class AppBuilder:
             step=0.01,
             format="0.00[0]",
             value=0.0,
-            description="Lateral-left position.",
+            description="First-pose bounding-box centre along room Y.",
         )
         self.context.human_room_z = self.context.compact_numeric(
             "Z [m]",
@@ -1565,7 +1579,7 @@ class AppBuilder:
             step=0.01,
             format="0.00[0]",
             value=0.0,
-            description="First-pose bounding-box centre above the radar origin.",
+            description="First-pose bounding-box centre along room Z.",
         )
         self.human_room_position_controls = self.context.numeric_row(
             "hermes-dynamic-position",
@@ -1678,10 +1692,14 @@ class AppBuilder:
             self.button.description = self.button.label
             self.button.margin = 0
             self.button.stylesheets = [
-                ".bk-btn {font-size:0 !important;} "
-                ".bk-TablerIcon {font-size:18px !important; width:18px; height:18px;}"
+                ".bk-btn {display:flex; align-items:center; justify-content:center; "
+                "padding:0; font-size:0 !important; line-height:1;} "
+                ".bk-TablerIcon {display:flex !important; align-items:center; "
+                "justify-content:center; flex:0 0 18px; margin:0; "
+                "font-size:18px !important; line-height:18px !important; "
+                "width:18px; height:18px;}"
             ]
-        self.human_room_reverse.stylesheets += [".bk-TablerIcon {transform:rotate(180deg);}"]
+        self.human_room_reverse.stylesheets += [".bk-TablerIcon {transform:scaleX(-1);}"]
         self.context.human_room_frame_counter = self.context.pn.widgets.StaticText(
             value="t = — s", width=180
         )
@@ -1778,7 +1796,7 @@ class AppBuilder:
     def _assemble_motion_results_and_state(self):
         """Assemble motion results and state in dependency order."""
         self.context.human_room_download = self.context.pn.widgets.FileDownload(
-            callback=lambda: _app.BytesIO(),
+            callback=self._human_room.export_human_room_bundle,
             filename="hermes-human-room-bundle.zip",
             label="Export loadable bundle",
             color="primary",
@@ -1788,6 +1806,7 @@ class AppBuilder:
             stylesheets=[".bk-btn {font-weight:700 !important;}"],
             disabled=True,
         )
+        self.context.human_room_download_status = self.context.pn.pane.Markdown(visible=False)
         self.context.human_room_status = self.context.pn.pane.Markdown(
             "Load human motion, verify its placement, then start the "
             "selected simulation modes.",
@@ -1861,6 +1880,11 @@ class AppBuilder:
         self.context.on_human_room_upload_filename = self._human_room.on_human_room_upload_filename
 
         self.context.current_human_room_scene = self._human_room.current_human_room_scene
+        self.context.prepare_human_room_scene = self._human_room.prepare_scene_inputs
+        self.context.current_scene_input_key = self._human_room.scene_input_key
+        self.context.current_scene_upload = self._human_room.current_scene_upload
+        self.context.restore_scene_upload = self._human_room.restore_scene_upload
+        self.context.report_human_room_preview_error = self._human_room.report_preview_error
 
         self.context.current_room_boxes_override = self._human_room.current_room_boxes_override
 
@@ -1873,21 +1897,19 @@ class AppBuilder:
         self.context.current_dynamic_radar_orientation = (
             self._human_room.current_dynamic_radar_orientation
         )
+        self.context.current_dynamic_radar_position = (
+            self._human_room.current_dynamic_radar_position
+        )
 
         self.context.mark_human_room_stale = self._human_room.mark_human_room_stale
 
         self.context.refresh_human_room_preview = self._human_room.refresh_human_room_preview
 
+        self.context.human_room_scene_figure = self._human_room.scene_figure
+
         self.initial_human_preview = None
         self.context.human_room_scene = self.context.pn.pane.Plotly(
-            _app._human_room_scene_figure(
-                self.initial_human_preview,
-                self.context.go,
-                frame_index=0,
-                radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-                room_boxes_override=self.context.current_room_boxes_override(),
-                plot_template=self.context.plot_template,
-            ),
+            self.context.human_room_scene_figure(self.initial_human_preview),
             height=570,
             config={
                 "displayModeBar": True,
@@ -2012,6 +2034,7 @@ class AppBuilder:
             self.context.frame_period,
             self.context.human_room_preset,
             self.context.human_room_scene_upload,
+            self.context.scene_import_retry,
             self.context.human_room_upload,
             self.context.human_room_smpl_model_dir,
             self.context.human_room_position_mode,
@@ -2046,27 +2069,22 @@ class AppBuilder:
         self.human_room_fast_forward.on_click(self.context.on_human_room_fast_forward)
         self.human_room_next_frame.on_click(self.context.on_human_room_next_frame)
         self.context.load_motion_preview.on_click(self.context.on_human_room_controls)
-        self.context.human_room_upload.param.watch(self.context.on_human_room_controls, "value")
+        preview_input_changed = self._human_room.on_human_room_input_change
+        self.context.human_room_upload.param.watch(preview_input_changed, "value")
         self.context.human_room_upload.param.watch(
             self.context.on_human_room_upload_filename,
             "filename",
         )
-        self.context.human_room_scene_upload.param.watch(
-            self.context.on_human_room_controls, "value"
-        )
-        self.context.human_room_smpl_model_dir.param.watch(
-            self.context.on_human_room_controls, "value"
-        )
-        self.context.human_room_preset.param.watch(self.context.on_human_room_controls, "value")
+        self.context.human_room_scene_upload.param.watch(preview_input_changed, "value")
+        self.context.human_room_smpl_model_dir.param.watch(preview_input_changed, "value")
+        self.context.human_room_preset.param.watch(preview_input_changed, "value")
         self.context.human_room_position_mode.param.watch(
             lambda event: setattr(
                 self.human_room_position_controls, "visible", event.new == "manual"
             ),
             "value",
         )
-        self.context.human_room_position_mode.param.watch(
-            self.context.on_human_room_controls, "value"
-        )
+        self.context.human_room_position_mode.param.watch(preview_input_changed, "value")
         for self.widget in self.context.motion_coordinate_widgets.values():
             self.widget.param.watch(self.context.on_motion_coordinate_change, "value")
         for self.numeric in (
@@ -2076,7 +2094,7 @@ class AppBuilder:
         ):
             self.numeric.param.watch(self.context.on_human_position_input, "value")
         for self.numeric in (self.context.human_room_yaw, self.context.human_room_diffuse):
-            self.numeric.param.watch(self.context.on_human_room_controls, "value")
+            self.numeric.param.watch(preview_input_changed, "value")
         self.context.human_room_preview_time.param.watch(
             self.context.on_human_room_preview_time, "value"
         )
@@ -2129,8 +2147,14 @@ class AppBuilder:
         ):
             self.widget.param.watch(self.context.on_dynamic_radar_preview_change, self.parameter)
 
+    def _assemble_scene_editor(self):
+        from .scene_editor import SceneEditor
+
+        self.context.scene_editor = SceneEditor(self.context)
+
     def _assemble_motion_layout(self):
         """Assemble motion layout in dependency order."""
+        assert self.context.scene_editor is not None
         self.human_room_controls = self.context.pn.Column(
             _app._rail_nav_component(
                 self.context.pn,
@@ -2148,7 +2172,9 @@ class AppBuilder:
                 self.human_room_upload_control,
                 self.context.load_motion_preview,
                 self.context.human_room_preset,
+                self.context.scene_editor.enabled,
                 self.context.human_room_scene_upload,
+                self.context.scene_import_retry,
                 self.context.human_room_smpl_model_dir,
             ),
             _app._rail_group(
@@ -2187,7 +2213,11 @@ class AppBuilder:
                 ),
             ),
             _app._rail_group(
-                self.context.pn, "export", "Export", self.context.human_room_download
+                self.context.pn,
+                "export",
+                "Export",
+                self.context.human_room_download,
+                self.context.human_room_download_status,
             ),
             sizing_mode="stretch_width",
             min_width=380,
@@ -2238,7 +2268,8 @@ class AppBuilder:
                         "Ray tracing models the static room and physical optics "
                         "models the moving human. Load motion, check its floor "
                         "placement in the scene, choose simulation modes and a "
-                        "frame window, then Start. The radar is fixed at (0, 0, 0). "
+                        "frame window, then Start. Use Scene Editor to place the radar "
+                        "and edit surface radio materials. "
                         "Orbit the camera to inspect the floor and human placement. "
                         "Axis-aligned cubes from uploaded XML are shown in the "
                         "scene; the solver uses the complete XML scene. Red markers "
@@ -2844,11 +2875,12 @@ class AppBuilder:
 
     def _assemble_template(self):
         """Assemble template in dependency order."""
+        assert self.context.scene_editor is not None
         self.context.tabs = self.context.pn.Tabs(
             ("Static Target", self.physics_tab),
             ("Dynamic Scenes", self.human_room_tab),
-            ("Bundle Comparison", self.measurement_tab),
-            # Keep the three workflow roots mounted across the theme reload.  A
+            ("Scene Editor", self.context.scene_editor.layout),
+            # Keep the workflow roots mounted across the theme reload. A
             # dynamic outer Tabs model can restore its active index before Panel
             # has attached the newly selected child to the light-theme document,
             # leaving the inactive workflows visibly blank.  The nested result
@@ -2861,7 +2893,6 @@ class AppBuilder:
             args={
                 "workflow_tabs": self.context.tabs,
                 "dynamic_tabs": self.context.human_room_view_tabs,
-                "measurement_tabs": self.context.measurement_view_tabs,
                 **{
                     f"dynamic_{solver}": self.context.human_room_solver_checkboxes[solver]
                     for solver in _app.SOLVERS
@@ -2871,11 +2902,12 @@ class AppBuilder:
 const restored = cb_obj.loaded_state
 if (restored != null && typeof restored === "object") {
   const boundedIndex = (value, upper) => Math.max(
-    0, Math.min(upper, Number.isFinite(Number(value)) ? Number(value) : 0)
+    0, Math.min(upper, Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0)
   )
-  workflow_tabs.active = boundedIndex(restored.top_tab, 2)
+  const pages = ['static', 'dynamic', 'scene_editor']
+  const namedIndex = pages.indexOf(restored.top_page)
+  workflow_tabs.active = namedIndex >= 0 ? namedIndex : [0, 1, 1, 2][boundedIndex(restored.top_tab, 3)]
   dynamic_tabs.active = 0
-  measurement_tabs.active = boundedIndex(restored.measurement_tab, 5)
   const solvers = restored.dynamic_solvers
   if (solvers != null && typeof solvers === "object") {
     if ("rt" in solvers) dynamic_rt.active = Boolean(solvers.rt)
@@ -2892,23 +2924,10 @@ if (restored != null && typeof restored === "object") {
             args={
                 "workflow_tabs": self.context.tabs,
                 "dynamic_tabs": self.context.human_room_view_tabs,
-                "measurement_tabs": self.context.measurement_view_tabs,
                 "session_bridge": self.context.gui_session_storage,
                 **{
                     f"dynamic_{solver}": self.context.human_room_solver_checkboxes[solver]
                     for solver in _app.SOLVERS
-                },
-                "bundle_fixture": self.context.fixture,
-                "bundle_path_input": self.context.bundle_path,
-                "background_toggle": self.context.background,
-                "clutter_selector": self.context.clutter,
-                "comparison_source_selector": self.context.comparison_source,
-                "comparison_modes_selector": self.context.comparison_solvers,
-                "channel_zero_toggle": self.context.comparison_channel_zero,
-                "simulated_path_input": self.context.simulated_path,
-                **{
-                    f"adc_{name}_selector": widget
-                    for name, widget in self.context.adc_selectors.items()
                 },
             },
             clicks=f"""
@@ -2925,13 +2944,8 @@ if (restored != null && typeof restored === "object") {
         ...bridged,
         schema_version: 2,
         top_tab: workflow_tabs.active,
+        top_page: ['static', 'dynamic', 'scene_editor'][workflow_tabs.active],
         dynamic_tab: dynamic_tabs.active,
-        measurement_tab: measurement_tabs.active,
-        adc_selection: {{
-          frame: adc_frame_selector.value,
-          chirp: adc_chirp_selector.value,
-          channel: adc_channel_selector.value,
-        }},
         dynamic_solvers: {{
           rt: dynamic_rt.active,
           po: dynamic_po.active,
@@ -2942,16 +2956,6 @@ if (restored != null && typeof restored === "object") {
           ?? previous.gui_result_cache_key
           ?? ""
         ),
-        bundle_fixture: bundle_fixture.value,
-        bundle_path: bundle_path_input.value,
-        background_subtraction: background_toggle.active,
-        clutter_removal: clutter_selector.value,
-        comparison_source: comparison_source_selector.value,
-        comparison_solvers: comparison_modes_selector.value.map(
-          value => ({_app.json.dumps(self.comparison_solver_options)})[value] ?? value
-        ),
-        comparison_channel_zero: channel_zero_toggle.active,
-        simulated_path: simulated_path_input.value,
         save_sequence: Date.now(),
       }}
       window.sessionStorage.setItem(
@@ -3375,6 +3379,7 @@ if (restored != null && typeof restored === "object") {
         self._assemble_motion_playback_controls()
         self._assemble_motion_results_and_state()
         self._assemble_motion_bindings()
+        self._assemble_scene_editor()
         self._assemble_motion_layout()
         self._assemble_bundle_source_controls()
         self._assemble_comparison_controls()

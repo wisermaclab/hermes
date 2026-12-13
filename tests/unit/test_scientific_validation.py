@@ -29,6 +29,12 @@ from validation.study_runtime import file_hash, stable_hash, write_json
 from validation.uncertainty import seed_mean_interval
 
 
+@pytest.fixture(scope="module")
+def package_version():
+    project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    return re.search(r'^version = "([^"]+)"', project.read_text(), re.MULTILINE)[1]
+
+
 def fake_run(root, *, change=1.0, source="old"):
     root.mkdir()
     records = []
@@ -148,18 +154,20 @@ def test_native_pec_plate_checks_radiometry_and_off_axis_integral_without_fit():
     assert square_trihedral_rcs(0.1, frequency) > plate_rcs(0.1, 0.1, frequency)
 
 
-def test_bundle_writer_records_actual_packaged_file_hashes(tmp_path):
+def test_bundle_writer_records_actual_packaged_file_hashes(tmp_path, package_version):
     root = prepare_pec_plate(tmp_path / "plate")
     record = json.loads((root / "provenance.json").read_text())
     assert record["input_hashes"] == directory_hashes(root)
-    assert record["software"]["version"] == "0.2.0"
+    assert record["software"]["version"] == package_version
     assert record["software"]["dependencies"]["numpy"]
     assert "torch" in record["software"]["dependencies"]
     original = array_hash(np.arange(8))
     assert array_hash(np.arange(8) + 1) != original
 
 
-def test_release_suite_runs_every_seed_through_native_worker_boundary(tmp_path, monkeypatch):
+def test_release_suite_runs_every_seed_through_native_worker_boundary(
+    tmp_path, monkeypatch, package_version
+):
     import validation.release as release
 
     config_path = Path(__file__).resolve().parents[2] / "configs/release_validation.json"
@@ -182,7 +190,7 @@ def test_release_suite_runs_every_seed_through_native_worker_boundary(tmp_path, 
     result = run_suite(config, tmp_path / "run")
     assert len(calls) == 2 * (1 + 8 + 8)
     assert all(c["phase"] == "accuracy" for c in calls)
-    assert result["provenance"]["dependencies"]["hermes-radar-sim"] == "0.2.0"
+    assert result["provenance"]["dependencies"]["hermes-radar-sim"] == package_version
     assert "hermes-radar-sim" not in result["protocol"]["dependencies"]
     assert all("provenance.json" not in f["input_hashes"] for f in result["protocol"]["fixtures"])
     assert (tmp_path / "run/report.md").exists()
@@ -241,10 +249,7 @@ def test_release_gates_reject_mixed_worker_source_snapshots(tmp_path, operation)
             compare_reference(reference, root)
 
 
-def test_citation_version_matches_package():
+def test_citation_version_matches_package(package_version):
     root = Path(__file__).resolve().parents[2]
-    version = re.search(
-        r'^version = "([^"]+)"', (root / "pyproject.toml").read_text(), re.MULTILINE
-    )[1]
     citation = (root / "CITATION.cff").read_text()
-    assert f"version: {version}\n" in citation
+    assert f"version: {package_version}\n" in citation

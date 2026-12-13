@@ -16,7 +16,7 @@ import zipfile
 
 import numpy as np
 
-from .paths import safe_bundle_destination, safe_bundle_file
+from .paths import publish, safe_bundle_destination, safe_bundle_file
 from .contract import (
     BundleSensorConfig,
     BundleValidationError,
@@ -270,6 +270,7 @@ class BundleWriter:
         *,
         preserve_layout: bool = False,
         xml_payload: bytes | None = None,
+        validate_only: bool = False,
     ) -> dict:
         """Copy a local XML/OBJ/MTL asset graph and rewrite its references.
 
@@ -278,13 +279,19 @@ class BundleWriter:
         avoid collisions and avoid embedding absolute source paths. With
         preserve_layout, XML is stored as scene/scene.xml and its asset hierarchy
         is retained. xml_payload can supply the original XML before runtime
-        filename resolution.
+        filename resolution. validate_only checks the same dependency graph
+        without writing files.
         """
         from .scene_assets import collect_scene_assets
 
         descriptor, files = collect_scene_assets(
-            source, preserve_layout=preserve_layout, xml_payload=xml_payload
+            source,
+            preserve_layout=preserve_layout,
+            xml_payload=xml_payload,
+            include_data=not validate_only,
         )
+        if validate_only:
+            return descriptor
         for name, payload in files.items():
             existing = self.root / name
             if not existing.exists():
@@ -313,10 +320,7 @@ class BundleWriter:
                     raise ValueError("Output must not be a symlink")
                 temporary = Path(self._temporary.name) / "output.zip"
                 temporary.write_bytes(self._archive)
-                if self.force:
-                    os.replace(temporary, self.output)
-                else:
-                    os.link(temporary, self.output)
+                publish(temporary, self.output, force=self.force)
         else:
             publish_staged_directory(self.root, self.output, force=self.force)
         self.report = report

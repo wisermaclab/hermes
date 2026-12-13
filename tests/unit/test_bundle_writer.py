@@ -4,9 +4,12 @@
 """Preparation CLI, portability, feature gates, and capture conventions."""
 
 from dataclasses import replace
+import errno
 from importlib import resources
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
@@ -31,8 +34,19 @@ def example(root):
     return root / "prepare.json"
 
 
-@pytest.mark.parametrize("suffix", ["", ".zip"])
-def test_config_prepares_relocatable_bundle_from_another_cwd(tmp_path, monkeypatch, suffix):
+@pytest.mark.parametrize(
+    "suffix,hard_links",
+    [("", True), (".zip", True), pytest.param(".zip", False, id="zip-without-hard-links")],
+)
+def test_config_prepares_relocatable_bundle_from_another_cwd(
+    tmp_path, monkeypatch, suffix, hard_links
+):
+    if not hard_links:
+
+        def unsupported(*_args):
+            raise OSError(errno.ENOTSUP, "hard links are unavailable")
+
+        monkeypatch.setattr(os, "link", unsupported)
     config = example(tmp_path / "inputs")
     monkeypatch.chdir(tmp_path)
     output = tmp_path / f"bundle{suffix}"
@@ -365,12 +379,13 @@ def test_failed_force_preparation_preserves_existing_output(tmp_path):
     assert output.read_bytes() == before
 
 
-def test_writer_copies_and_rewrites_xml_obj_material_texture_graph(tmp_path):
+@pytest.mark.parametrize("preserve_layout", [False, True])
+def test_writer_copies_and_rewrites_xml_obj_material_texture_graph(tmp_path, preserve_layout):
     source = tmp_path / "source"
     source.mkdir()
-    (source / "a.obj").write_text("mtllib material.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
-    (source / "material.mtl").write_text("newmtl sample\nmap_Kd texture.png\n")
-    (source / "texture.png").write_bytes(b"test-texture")
+    (source / "a.obj").write_text('mtllib "wall finish.mtl"\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n')
+    (source / "wall finish.mtl").write_text('newmtl sample\nmap_Kd "texture sample.png"\n')
+    (source / "texture sample.png").write_bytes(b"test-texture")
     (source / "scene.xml").write_text(
         '<scene version="2.1.0"><shape type="obj"><string name="filename" value="a.obj"/></shape></scene>'
     )
@@ -378,14 +393,15 @@ def test_writer_copies_and_rewrites_xml_obj_material_texture_graph(tmp_path):
         pytest.raises(RuntimeError, match="staging inspection complete"),
         BundleWriter() as writer,
     ):
-        scene = writer.add_scene(source / "scene.xml")
+        scene = writer.add_scene(source / "scene.xml", preserve_layout=preserve_layout)
         root = writer.root
         obj_name = ET.parse(root / scene["file"]).find(".//string").attrib["value"]
         obj = root / "scene" / obj_name
-        mtl = obj.parent / obj.read_text().splitlines()[0].split()[1]
-        texture = mtl.parent / mtl.read_text().splitlines()[1].split()[1]
+        mtl = obj.parent / shlex.split(obj.read_text().splitlines()[0])[1]
+        texture = mtl.parent / shlex.split(mtl.read_text().splitlines()[1])[1]
         assert texture.read_bytes() == b"test-texture"
         assert len(scene["assets"]) == 3
+        BundleWriter().add_scene(root / scene["file"], preserve_layout=True, validate_only=True)
         # Aborting a staging-only operation must not attempt publication.
         raise RuntimeError("staging inspection complete")
 

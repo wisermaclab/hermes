@@ -497,12 +497,10 @@ def test_converter_cli_protects_outputs_and_rejects_bare_legacy_npz(standalone, 
 
 @pytest.mark.parametrize("code", [errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS])
 def test_converter_publishes_without_hard_link_support(standalone, tmp_path, monkeypatch, code):
-    from bundle_prepare import matlab
-
     def unsupported_link(*_args):
         raise OSError(code, "Hard links unsupported")
 
-    monkeypatch.setattr(matlab.os, "link", unsupported_link)
+    monkeypatch.setattr(os, "link", unsupported_link)
     output = adc_npz_to_mat(standalone[0] / "radar_adc.npz", tmp_path / "output.mat")
     np.testing.assert_array_equal(loadmat(output)["adc"], standalone[1])
 
@@ -523,23 +521,21 @@ def test_hard_link_fallback_does_not_overwrite_concurrent_output(
         raise OSError(errno.EOPNOTSUPP, "Hard links unsupported")
 
     monkeypatch.setattr(matlab, "savemat", competing_save)
-    monkeypatch.setattr(matlab.os, "link", unsupported_link)
+    monkeypatch.setattr(os, "link", unsupported_link)
     with pytest.raises(FileExistsError):
         adc_npz_to_mat(standalone[0] / "radar_adc.npz", output)
     assert output.read_bytes() == b"another converter owns this file"
 
 
 def test_hard_link_fallback_cleans_failed_reservation(standalone, tmp_path, monkeypatch):
-    from bundle_prepare import matlab
-
     def unsupported_link(*_args):
         raise OSError(errno.EOPNOTSUPP, "Hard links unsupported")
 
     def failed_replace(*_args):
         raise OSError(errno.EIO, "Simulated rename failure")
 
-    monkeypatch.setattr(matlab.os, "link", unsupported_link)
-    monkeypatch.setattr(matlab.os, "replace", failed_replace)
+    monkeypatch.setattr(os, "link", unsupported_link)
+    monkeypatch.setattr(os, "replace", failed_replace)
     output = tmp_path / "failed.mat"
     with pytest.raises(OSError, match="rename failure"):
         adc_npz_to_mat(standalone[0] / "radar_adc.npz", output)

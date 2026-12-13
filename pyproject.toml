@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-radar-sim"
-version = "0.2.0"
+version = "0.3.0"
 description = "HERMES: Human-Environment Radar ModEling and Simulation utilities for mmWave FMCW radar"
 readme = "README.md"
 requires-python = ">=3.10"

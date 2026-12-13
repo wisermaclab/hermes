@@ -2,7 +2,21 @@
 
 All notable changes to HERMES will be recorded in this file.
 
-## Unreleased
+## 0.3.0 - 2026-12-13
+
+- Add a Scene Editor for room materials and radar placement with a live
+  floor plan, exact coordinates, camera-preserving selection and portable
+  radar settings. Apply the result to Dynamic Scenes and reuse the export
+  in the CLI. Applying a scene without radar metadata preserves the selected
+  board and its settings, including after a reload without cached results.
+- Keep Dynamic Scenes responsive during ZIP import. Preserve uploads, room
+  placement and results across theme changes, and let failed imports retry.
+  Add `hermes-gui -np` for launches without password sign-in.
+- Preserve completed runs when bundle export fails. The headless runner
+  writes an NPZ checkpoint and returns a nonzero status if the requested
+  bundle cannot be written.
+- Add a Wideband PO checkbox and a matching headless option. Python PO
+  configurations continue to use wideband integration by default.
 
 - Import Blender Mitsuba/Sionna XML scenes with relative mesh assets from any
   working directory. Accept XML/assets ZIP uploads in the local GUI and scene
@@ -11,18 +25,20 @@ All notable changes to HERMES will be recorded in this file.
   Preview ASCII/binary PLY and OBJ meshes using their XML `to_world` transforms;
   retain ZIP uploads across GUI theme reloads.
 
-- Reject GUI uploads of a single XML containing file references, including
-  absolute mesh paths. Upload the XML and its linked assets together as a ZIP.
+- Local GUI uploads of standalone XML can use absolute asset paths on the host.
+  Upload the XML and its linked assets together as a ZIP for portable export.
+  OBJ material and texture dependencies are checked when exporting a result
+  bundle. Scene ZIP imports check the exact filenames referenced by the XML.
 
 - Resolve absolute mesh filenames before checking scene-folder containment,
   accepting paths through aliases such as macOS `/tmp` and `/var`. Describe
   missing files as scene assets in import errors.
 
-- Reject missing, external and unexportable scene dependencies before
-  simulation, and report corrupt scene ZIPs as input errors. Run first-upload
-  archive and mesh work off the GUI event loop. Keep bundles loadable when an
-  optional mesh preview fails, and support copying and pickling loaded scenes
-  with their asset ownership intact.
+- Report corrupt scene ZIPs and missing assets as input errors. Check scene
+  dependencies for portability before simulation and allow valid local scenes
+  to simulate even when their assets cannot be bundled. Keep bundles loadable
+  when an optional mesh preview fails, and support copying and pickling loaded
+  scenes with their asset ownership intact.
 
 - Build a separate `hermes-adc-tools` converter distribution with only NumPy
   and SciPy dependencies. Publish MAT output on filesystems without hard links

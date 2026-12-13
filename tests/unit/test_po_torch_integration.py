@@ -144,7 +144,11 @@ def test_full_wideband_po_dispatches_integration_and_matches_numpy(
 
         monkeypatch.setattr(po, "_standard_simplex_exp_integral", no_numpy_simplex)
     actual = po.po_channel(**arguments, compute_backend="torch")
-    assert calls and all(device == runtime.device for device in calls)
+    assert calls
+    for device in calls:
+        assert device.type == runtime.device.type
+        if runtime.device.index is not None:
+            assert device.index == runtime.device.index
     # Isolate integration from ADC backend rounding by mixing both in NumPy.
     expected_adc = reference.delay_response.synthesize_adc(
         reference.delays_s, np.ones(1, bool), waveform

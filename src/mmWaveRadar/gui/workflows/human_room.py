@@ -5,9 +5,16 @@
 
 from __future__ import annotations
 
+from asyncio import Task
+from typing import TYPE_CHECKING
+
 from .. import app as _app
 from .base import Workflow
 from .contexts import HumanRoomContext
+from ...scene_io import scene_radar_placement, SceneLoadingError
+
+if TYPE_CHECKING:
+    from ...scene_editing import RadarPlacement
 
 
 class HumanRoomWorkflow(Workflow[HumanRoomContext]):
@@ -16,7 +23,15 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
         self._scene_raw_upload: object = None
         self._scene_filename: str | None = None
         self._scene_import: bytes | None = None
-        self._scene_geometry: tuple[dict, ...] | None = None
+        self._scene_geometry_source: bytes | None = None
+        self._scene_geometry: tuple[dict, ...] = ()
+        self._upload_geometry: tuple[dict, ...] = ()
+        self._upload_defaults_request: tuple[object, str | None] | None = None
+        self._scene_upload_restore_revision = 0
+        self._scene_tasks: dict[tuple[int, str | None, bool], Task[tuple[bytes, str | None]]] = {}
+        self._scene_failures: dict[bool, tuple[object, str | None, str]] = {}
+        self._scene_radar: RadarPlacement | None = None
+        self._checking_scene_export = False
 
     def show_human_room_playing_state(self, playing: bool):
         self.context.human_room_play_pause.label = "Pause" if playing else "Play"
@@ -166,74 +181,221 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             )
         )
 
-    def _scene_inputs(self):
+    def current_scene_upload(self):
+        """Return the selected upload even if its browser chooser was cleared on error."""
         if self.context.remote_access:
             return None, None
         widget = self.context.human_room_scene_upload
-        return widget.value, widget.filename
+        if widget.value:
+            return widget.filename, widget.value
+        failure = self._scene_failures.get(True)
+        if failure is not None:
+            return failure[1], failure[0]
+        return None, None
 
-    def _scene_cache_matches(self, raw, filename):
-        return raw is self._scene_raw_upload and filename == self._scene_filename
+    def restore_scene_upload(self, filename, payload):
+        """Replace an upload without treating the saved selection as user input."""
+        import param
 
-    @staticmethod
-    def _import_scene(raw, filename):
-        """Pure file/mesh work: callers run this off the GUI event loop."""
-        zipped = _app.Path(filename or "scene.xml").suffix.casefold() == ".zip"
-        payload = _app._validated_upload_payload(
-            raw,
-            label="scene ZIP" if zipped else "scene XML",
-            max_bytes=(
-                _app._MAX_SCENE_ZIP_UPLOAD_BYTES if zipped else _app._MAX_SCENE_XML_UPLOAD_BYTES
-            ),
-        )
-        imported, _ = _app._load_scene_upload(
-            payload,
-            filename=filename,
-            max_xml_bytes=_app._MAX_SCENE_XML_UPLOAD_BYTES,
-            max_zip_bytes=_app._MAX_SCENE_ZIP_UPLOAD_BYTES,
-        )
-        return imported, _app._scene_preview_geometry(imported)
+        self._scene_upload_restore_revision += 1
+        self._scene_failures.pop(True, None)
+        self._upload_defaults_request = None
+        self.context.scene_import_retry.visible = False
+        widget = self.context.human_room_scene_upload
+        # A programmatic FileInput value cannot populate the browser chooser.
+        # Refresh once after the rest of the saved controls have been restored.
+        with param.parameterized.discard_events(widget):
+            widget.param.update(filename=filename, value=payload, mime_type=None)
+        if not payload:
+            widget.clear()
 
-    def _cache_scene(self, raw, filename, imported, geometry):
-        self._scene_raw_upload, self._scene_filename = raw, filename
-        self._scene_import, self._scene_geometry = imported, geometry
+    def _selected_scene_input(self):
+        editor = getattr(self.context, "scene_editor", None)
+        if editor is not None and editor.enabled.value and editor.applied is not None:
+            return editor.applied.scene_xml, editor.applied.name, False
+        filename, payload = self.current_scene_upload()
+        return payload, filename, payload is not None
+
+    def _scene_import_error(self, raw, filename, uploaded):
+        failure = self._scene_failures.get(uploaded)
+        if failure is not None and failure[0] is raw and failure[1] == filename:
+            return failure[2]
+        return None
+
+    async def prepare_scene_inputs(self):
+        """Import assets and load preview meshes without blocking other sessions."""
+        cancel_event = getattr(self.context, "scene_import_cancel", None)
+        cancel_check = cancel_event.is_set if cancel_event is not None else None
+        if cancel_check is not None and cancel_check():
+            raise _app.asyncio.CancelledError
+        raw, filename, uploaded = self._selected_scene_input()
+        if raw is None:
+            self._scene_geometry_source = None
+            self._scene_geometry = ()
+            return None, None
+        if uploaded and raw is self._scene_raw_upload and filename == self._scene_filename:
+            self._scene_geometry_source, self._scene_geometry = (
+                self._scene_import,
+                self._upload_geometry,
+            )
+            self._apply_upload_defaults(raw, filename)
+            return self._scene_import, filename
+        if not uploaded and self._scene_geometry_source is raw:
+            return raw, filename
+        error = self._scene_import_error(raw, filename, uploaded)
+        if error is not None:
+            raise ValueError(error)
+
+        def prepare():
+            if uploaded:
+                zipped = _app.Path(filename or "scene.xml").suffix.casefold() == ".zip"
+                payload = _app._validated_upload_payload(
+                    raw,
+                    label="scene ZIP" if zipped else "scene XML",
+                    max_bytes=(
+                        _app._MAX_SCENE_ZIP_UPLOAD_BYTES
+                        if zipped
+                        else _app._MAX_SCENE_XML_UPLOAD_BYTES
+                    ),
+                )
+                imported, _ = _app._load_scene_upload(
+                    payload,
+                    filename=filename,
+                    max_xml_bytes=_app._MAX_SCENE_XML_UPLOAD_BYTES,
+                    max_zip_bytes=_app._MAX_SCENE_ZIP_UPLOAD_BYTES,
+                    cancel_check=cancel_check,
+                )
+            else:
+                imported = raw
+            try:
+                return (
+                    imported,
+                    _app._scene_preview_geometry(imported, cancel_check=cancel_check),
+                    scene_radar_placement(imported) if uploaded else None,
+                )
+            except BaseException:
+                if uploaded and getattr(imported, "owner", None) is not None:
+                    imported.owner.cleanup()
+                raise
+
+        key = (id(raw), filename, uploaded)
+        task = self._scene_tasks.get(key)
+        if task is None:
+
+            async def import_scene():
+                try:
+                    imported, geometry, radar = await _app.asyncio.to_thread(prepare)
+                except Exception as exc:
+                    if cancel_check is not None and cancel_check():
+                        raise _app.asyncio.CancelledError from exc
+                    current, current_name, current_uploaded = self._selected_scene_input()
+                    if (
+                        raw is current
+                        and filename == current_name
+                        and uploaded == current_uploaded
+                    ):
+                        # Keep the diagnostic, not worker tracebacks retaining
+                        # unpacked assets and native mesh buffers.
+                        self._scene_failures[uploaded] = (raw, filename, str(exc))
+                        if uploaded:
+                            widget = self.context.human_room_scene_upload
+                            if hasattr(widget, "clear"):
+                                widget.clear()
+                            retry = getattr(self.context, "scene_import_retry", None)
+                            if retry is not None:
+                                retry.visible = True
+                                self.context.human_room_preset.disabled = False
+                    raise
+                else:
+                    if cancel_check is not None and cancel_check():
+                        if uploaded and getattr(imported, "owner", None) is not None:
+                            imported.owner.cleanup()
+                        raise _app.asyncio.CancelledError
+                    current, current_name, current_uploaded = self._selected_scene_input()
+                    selected = (
+                        raw is current
+                        and filename == current_name
+                        and uploaded == current_uploaded
+                    )
+                    if selected:
+                        self._scene_geometry_source, self._scene_geometry = imported, geometry
+                        self._scene_failures.pop(uploaded, None)
+                    widget = self.context.human_room_scene_upload
+                    if uploaded and raw is widget.value and filename == widget.filename:
+                        self._scene_raw_upload, self._scene_filename, self._scene_import = (
+                            raw,
+                            filename,
+                            imported,
+                        )
+                        self._upload_geometry, self._scene_radar = geometry, radar
+                        self._scene_failures.pop(True, None)
+                        retry = getattr(self.context, "scene_import_retry", None)
+                        if retry is not None:
+                            retry.visible = False
+                        if selected:
+                            self._apply_upload_defaults(raw, filename)
+                    return imported, filename
+                finally:
+                    self._scene_tasks.pop(key, None)
+
+            task = _app.asyncio.create_task(import_scene())
+            self._scene_tasks[key] = task
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        return await _app.asyncio.shield(task)
 
     def current_human_room_scene(self):
-        """Synchronous API for callers outside GUI refresh callbacks."""
-        raw, filename = self._scene_inputs()
-        if not raw:
-            self._cache_scene(None, None, None, None)
-            return None, None
-        if not self._scene_cache_matches(raw, filename):
-            imported, geometry = self._import_scene(raw, filename)
-            self._cache_scene(raw, filename, imported, geometry)
-        return self._scene_import, filename
-
-    async def _prepare_scene(self):
-        raw, filename = self._scene_inputs()
-        if not raw:
-            self._cache_scene(None, None, None, None)
-            return None, None
-        if self._scene_cache_matches(raw, filename):
+        raw, filename, uploaded = self._selected_scene_input()
+        error = self._scene_import_error(raw, filename, uploaded)
+        if error is not None:
+            raise ValueError(f"Scene import failed: {error}")
+        if not uploaded:
+            return raw, filename
+        if raw is self._scene_raw_upload and filename == self._scene_filename:
             return self._scene_import, filename
-        imported, geometry = await _app.asyncio.to_thread(self._import_scene, raw, filename)
-        current, current_name = self._scene_inputs()
-        if current is raw and current_name == filename:
-            self._cache_scene(raw, filename, imported, geometry)
-        return imported, filename
+        raise SceneLoadingError(
+            "The scene is still loading. Wait for its preview before starting."
+        )
 
-    def current_room_boxes_override(self):
-        raw, filename = self._scene_inputs()
-        if raw:
-            # Getters and session restoration never unpack archives or load
-            # meshes. The asynchronous preview refresh fills this cache first.
-            return self._scene_geometry if self._scene_cache_matches(raw, filename) else ()
-        return _app.prepared_room_boxes(self.context.human_room_preset.value)
+    def scene_input_key(self):
+        raw, filename, uploaded = self._selected_scene_input()
+        return id(raw), filename, uploaded
 
-    def sync_human_position_bounds(self):
-        raw, filename = self._scene_inputs()
-        if raw and not self._scene_cache_matches(raw, filename):
+    def _apply_upload_defaults(self, raw, filename):
+        request = self._upload_defaults_request
+        if request is None or request[0] is not raw or request[1] != filename:
             return
+        self._upload_defaults_request = None
+        radar = self._scene_radar
+        if radar is None:
+            return
+        board = getattr(self.context, "board", None)
+        if board is not None:
+            board.value = radar.board_model
+        for field, value in zip(("yaw", "pitch", "roll"), radar.orientation_deg):
+            widget = getattr(self.context, f"dynamic_radar_{field}", None)
+            if widget is not None:
+                widget.value = value
+
+    def current_room_boxes_override(
+        self,
+    ):
+        scene_source, _scene_filename = self.context.current_human_room_scene()
+        if scene_source is None:
+            return _app.prepared_room_boxes(self.context.human_room_preset.value)
+        if scene_source is self._scene_geometry_source:
+            return self._scene_geometry
+        meshes = getattr(scene_source, "preview_meshes", None)
+        if meshes is not None:
+            # Restored editor scenes already own loaded meshes. Reuse them;
+            # this fallback never opens or decodes assets on the event loop.
+            self._scene_geometry_source = scene_source
+            self._scene_geometry = _app._scene_xml_boxes(scene_source) + meshes
+            return self._scene_geometry
+        raise SceneLoadingError("The scene preview is still loading.")
+
+    def sync_human_position_bounds(
+        self,
+    ):
         limits = _app._human_position_bounds(self.context.current_room_boxes_override())
         self.context.human_room_position_state["syncing"] = True
         try:
@@ -290,10 +452,53 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
     def current_dynamic_radar_orientation(
         self,
     ):
+        editor = getattr(self.context, "scene_editor", None)
+        radar = editor.current_radar() if editor is not None else None
+        if radar is not None:
+            return radar.orientation_deg
         return (
             float(self.context.dynamic_radar_yaw.value),
             float(self.context.dynamic_radar_pitch.value),
             float(self.context.dynamic_radar_roll.value),
+        )
+
+    def current_dynamic_radar_position(self):
+        editor = getattr(self.context, "scene_editor", None)
+        radar = editor.current_radar() if editor is not None else None
+        if radar is not None:
+            return radar.position_m
+        raw, filename, uploaded = self._selected_scene_input()
+        if (
+            uploaded
+            and raw is self._scene_raw_upload
+            and filename == self._scene_filename
+            and self._scene_radar is not None
+        ):
+            return self._scene_radar.position_m
+        return (0.0, 0.0, 0.0)
+
+    def scene_figure(
+        self,
+        preview,
+        *,
+        frame_index=0,
+        motion_time_s=None,
+        diagnostics=None,
+        room_boxes=None,
+    ):
+        """Build a Dynamic Scenes figure with the active room and radar pose."""
+        if room_boxes is None:
+            room_boxes = self.context.current_room_boxes_override()
+        return _app._human_room_scene_figure(
+            preview,
+            self.context.go,
+            frame_index=frame_index,
+            motion_time_s=motion_time_s,
+            diagnostics=diagnostics,
+            radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
+            radar_position_m=self.current_dynamic_radar_position(),
+            room_boxes_override=room_boxes,
+            plot_template=self.context.plot_template,
         )
 
     def mark_human_room_stale(self, message: str):
@@ -315,6 +520,7 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
         self.context.human_room_state["diagnostic_cancel_event"] = None
         self.context.gui_session_state["dynamic_cacheable"] = False
         self.context.human_room_download.disabled = True
+        self.context.human_room_download_status.visible = False
         self.context.run_human_room_diagnostics_button.disabled = True
         self.context.human_room_diagnostics_status.object = (
             "Run a simulation to enable one-frame solver overlays."
@@ -328,10 +534,25 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             return
         self.context.human_room_state["preview_revision"] += 1
         preview_revision = self.context.human_room_state["preview_revision"]
+        self.context.human_room_state["preview_loading"] = True
         self.context.run_human_room.disabled = True
-        scene_source, scene_filename = await self._prepare_scene()
+        self.context.human_room_player.direction = 0
+        try:
+            await self._refresh_preview(preview_revision, mark_stale=mark_stale)
+        finally:
+            if preview_revision == self.context.human_room_state["preview_revision"]:
+                self.context.human_room_state["preview_loading"] = False
+                self.context.refresh_result_validity()
+
+    async def _refresh_preview(self, preview_revision, *, mark_stale):
+        scene_source, scene_filename = await self.prepare_scene_inputs()
         if preview_revision != self.context.human_room_state["preview_revision"]:
             return
+        try:
+            if self.context.current_human_room_scene()[0] is not scene_source:
+                return
+        except ValueError:
+            return  # A newer upload is being prepared by another refresh.
         self.context.sync_human_position_bounds()
         source, filename = self.context.current_human_room_source()
         self.context.human_room_preset.disabled = scene_source is not None
@@ -344,31 +565,13 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
                 )
                 if preview_revision != self.context.human_room_state["preview_revision"]:
                     return
-            self.context.human_room_state["preview"] = None
-            self.context.human_room_state["loaded_motion"] = None
-            self.context.human_room_state["motion_cache_key"] = None
-            self.context.run_human_room.disabled = True
-            self.context.configure_human_room_frame_controls(
-                last_frame=0,
-                selected_frame=0,
-                disabled=True,
-                interval_ms=100,
-                normal_step=1,
-                fast_step=1,
-            )
+            self._clear_motion_preview()
             self.context.configure_human_room_window_controls(
                 duration_s=0.0,
                 reset_window=True,
                 disabled=True,
             )
-            self.context.human_room_scene.object = _app._human_room_scene_figure(
-                None,
-                self.context.go,
-                frame_index=0,
-                radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-                room_boxes_override=self.context.current_room_boxes_override(),
-                plot_template=self.context.plot_template,
-            )
+            self.context.human_room_scene.object = self.scene_figure(None)
             if mark_stale:
                 self.context.mark_human_room_stale(
                     "Motion input is unavailable; load a valid sequence and "
@@ -434,17 +637,11 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
         )
         self.context.configure_human_room_window_controls(
             duration_s=float(preview.mesh_sequence.times[-1]),
-            reset_window=motion_changed,
+            reset_window=motion_changed and mark_stale,
             disabled=False,
         )
-        self.context.human_room_scene.object = _app._human_room_scene_figure(
-            preview,
-            self.context.go,
-            frame_index=selected_frame,
-            motion_time_s=selected_time_s,
-            radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-            room_boxes_override=self.context.current_room_boxes_override(),
-            plot_template=self.context.plot_template,
+        self.context.human_room_scene.object = self.scene_figure(
+            preview, frame_index=selected_frame, motion_time_s=selected_time_s
         )
         if mark_stale:
             self.context.mark_human_room_stale(
@@ -471,31 +668,96 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             "Load human motion to check floor placement.",
         )
 
-    async def on_human_room_controls(self, _event):
+    def on_human_room_input_change(self, event):
+        # This watcher runs before Panel schedules the asynchronous refresh.
+        # Programmatic changes still update the rendered widgets during restore.
+        if (
+            self.context.gui_session_state["restoring"]
+            or self.context.gui_session_state["restoring_uploads"]
+        ):
+            return
+        self.context.pn.state.execute(
+            _app.partial(
+                self.context.on_human_room_controls,
+                event,
+                restore_revision=self._scene_upload_restore_revision,
+            )
+        )
+
+    async def on_human_room_controls(self, event, *, restore_revision=None):
+        if self.context.gui_session_state["restoring"] or (
+            restore_revision is not None
+            and restore_revision != self._scene_upload_restore_revision
+        ):
+            return
+        widget = self.context.human_room_scene_upload
+        failure = self._scene_failures.get(True)
+        if getattr(event, "obj", None) is widget:
+            if event.new is not widget.value:
+                return
+            if not event.new and failure is not None:
+                return  # Clearing the chooser after failure keeps the diagnostic active.
+            self._scene_failures.pop(True, None)
+            self._upload_defaults_request = (event.new, widget.filename) if event.new else None
+            self.context.scene_import_retry.visible = False
+        elif getattr(event, "obj", None) is self.context.human_room_preset and failure is not None:
+            if not widget.value or widget.value is failure[0]:
+                self.restore_scene_upload(None, None)
+                self.context.persist_gui_uploads()
         expected_revision = self.context.human_room_state["preview_revision"] + 1
+        expected_scene = self.scene_input_key()
         try:
             await self.context.refresh_human_room_preview()
         except Exception as exc:  # pylint: disable=broad-exception-caught
-            if expected_revision != self.context.human_room_state["preview_revision"]:
+            if (
+                expected_revision != self.context.human_room_state["preview_revision"]
+                or expected_scene != self.scene_input_key()
+            ):
                 return
-            self.context.human_room_state["preview"] = None
-            self.context.human_room_state["loaded_motion"] = None
-            self.context.human_room_state["motion_cache_key"] = None
-            self.context.mark_human_room_stale(
-                "Dynamic inputs could not be loaded; correct them and run the simulation again."
-            )
-            self.context.human_room_status.object = (
-                f"**Dynamic input load failed:** "
-                f"{_app._safe_markdown_code(f'{type(exc).__name__}: {exc}')}"
-            )
-            self.context.pn.state.notifications.error(str(exc), duration=8000)
+            self.report_preview_error(exc)
+
+    async def retry_scene_import(self, _event=None):
+        failure = self._scene_failures.get(True)
+        if failure is None or self.context.human_room_scene_upload.disabled:
+            return
+        raw, filename, _ = failure
+        defaults = self._upload_defaults_request
+        self.restore_scene_upload(filename, raw)
+        self._upload_defaults_request = defaults
+        await self.context.on_human_room_controls(None)
+        self.context.persist_gui_uploads()
+
+    def _clear_motion_preview(self):
+        self.context.human_room_state.update(
+            preview=None, loaded_motion=None, motion_cache_key=None
+        )
+        self.context.run_human_room.disabled = True
+        self.context.configure_human_room_frame_controls(
+            last_frame=0,
+            selected_frame=0,
+            disabled=True,
+            interval_ms=100,
+            normal_step=1,
+            fast_step=1,
+        )
+
+    def report_preview_error(self, exc):
+        self._clear_motion_preview()
+        self.context.mark_human_room_stale(
+            "Dynamic inputs could not be loaded; correct them and run the simulation again."
+        )
+        self.context.human_room_status.object = (
+            f"**Dynamic input load failed:** "
+            f"{_app._safe_markdown_code(f'{type(exc).__name__}: {exc}')}"
+        )
+        self.context.pn.state.notifications.error(str(exc), duration=8000)
 
     def on_human_position_input(self, event):
         if self.context.human_room_position_state["syncing"]:
             return
-        self.context.pn.state.execute(_app.partial(self.context.on_human_room_controls, event))
+        self.on_human_room_input_change(event)
 
-    async def on_motion_coordinate_change(self, event):
+    def on_motion_coordinate_change(self, event):
         if self.context.motion_coordinate_state["syncing"]:
             return
         self.context.sync_motion_coordinate_controls()
@@ -504,7 +766,7 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             or self.context.settings_dialog_state["editing"]
         ):
             return
-        await self.context.on_human_room_controls(event)
+        self.on_human_room_input_change(event)
 
     def diagnostics_for_time(self, time_s: float):
         diagnostics = self.context.human_room_state.get("diagnostics")
@@ -517,7 +779,18 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             return diagnostics
         return None
 
-    def display_human_room_frame(self, frame_index: int, *, motion_time_s: float | None = None):
+    def display_human_room_frame(
+        self, frame_index: int, *, motion_time_s: float | None = None, rebuild_scene: bool = False
+    ):
+        if self.context.human_room_state.get("preview_loading"):
+            return
+        try:
+            geometry = self.context.current_room_boxes_override()
+        except ValueError:
+            # Preserve the last rendered frame while a replacement imports or
+            # after an import error. Its preview owns the previous geometry.
+            self.context.human_room_player.direction = 0
+            return
         preview = self.context.human_room_state["preview"]
         if motion_time_s is None:
             motion_time_s = (
@@ -527,25 +800,26 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             motion_time_s
         )
         frame_diagnostics = self.context.diagnostics_for_time(motion_time_s)
-        updated_in_place = frame_diagnostics is None and (
-            _app._update_human_room_scene_frame(
-                self.context.human_room_scene.object,
-                preview,
-                frame_index=int(frame_index),
-                update_title=not bool(self.context.human_room_player.direction),
-                motion_time_s=motion_time_s,
+        updated_in_place = (
+            not rebuild_scene
+            and frame_diagnostics is None
+            and (
+                _app._update_human_room_scene_frame(
+                    self.context.human_room_scene.object,
+                    preview,
+                    frame_index=int(frame_index),
+                    update_title=not bool(self.context.human_room_player.direction),
+                    motion_time_s=motion_time_s,
+                )
             )
         )
         if not updated_in_place:
-            self.context.human_room_scene.object = _app._human_room_scene_figure(
+            self.context.human_room_scene.object = self.scene_figure(
                 preview,
-                self.context.go,
                 frame_index=int(frame_index),
                 motion_time_s=motion_time_s,
-                radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-                room_boxes_override=self.context.current_room_boxes_override(),
                 diagnostics=frame_diagnostics,
-                plot_template=self.context.plot_template,
+                room_boxes=geometry,
             )
         self.context.update_human_room_floor_status()
         diagnostics = self.context.human_room_state.get("diagnostics")
@@ -710,15 +984,17 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             or self.context.settings_dialog_state["editing"]
         ):
             return
+        try:
+            geometry = self.context.current_room_boxes_override()
+        except ValueError:
+            # The pending scene refresh will use the newest radar settings.
+            return
         preview = self.context.human_room_state["preview"]
-        self.context.human_room_scene.object = _app._human_room_scene_figure(
+        self.context.human_room_scene.object = self.scene_figure(
             preview,
-            self.context.go,
             frame_index=int(self.context.human_room_player.value),
             motion_time_s=float(self.context.human_room_preview_time.value),
-            radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-            room_boxes_override=self.context.current_room_boxes_override(),
-            plot_template=self.context.plot_template,
+            room_boxes=geometry,
         )
         self.context.mark_human_room_stale(
             "Radar configuration changed; start the simulation again."
@@ -772,6 +1048,7 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             human_yaw_deg=float(self.context.human_room_yaw.value),
             **self.context.current_motion_coordinate_arguments(),
             radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
+            radar_position_m=self.current_dynamic_radar_position(),
             board_model=self.context.board.value,
             carrier_frequency_hz=float(self.context.carrier_frequency.value) * 1e9,
             slope_hz_per_s=float(self.context.chirp_slope.value) * 1e12,
@@ -818,6 +1095,7 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             po_adaptive_visibility_sampling=bool(self.context.po_adaptive_visibility.value),
             po_adaptive_visibility_edge_margin=float(self.context.po_visibility_edge_margin.value),
             po_integration_mode=self.context.po_integration_mode.value,
+            po_wideband_integration=self.context.po_wideband.value,
             po_quadrature_phase_span_scale_rad=float(self.context.po_phase_span.value),
             po_curvature_error_rad=float(self.context.po_curvature.value),
             po_quadrature_max_refinement_depth=int(self.context.po_refinement_depth.value),
@@ -827,8 +1105,92 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             progress_callback=publish_progress,
         )
 
+    async def export_human_room_bundle(self):
+        state = self.context.human_room_state
+        result = state["result"]
+        notice = self.context.human_room_download_status
+        try:
+            if state.get("export_error"):
+                raise ValueError(f"Bundle export unavailable. {state['export_error']}")
+            if self.context.human_room_download.disabled or result is None:
+                raise ValueError("No bundle is available for the current simulation settings.")
+            payload = await _app.asyncio.to_thread(
+                _app._human_room_export, result, solver_results=dict(state["results"])
+            )
+        except Exception as exc:
+            if state["result"] is result:
+                notice.object = "**Bundle download failed.** " + _app._safe_markdown_code(str(exc))
+                notice.visible = True
+            raise
+        if state["result"] is result:
+            notice.visible = False
+        return payload
+
+    def _present_run_results(self, results, run_settings, export_error, status=None):
+        primary_solver = "hybrid_po" if "hybrid_po" in results else next(iter(results))
+        result = results[primary_solver]
+        if status is None:
+            runtime_summary = " · ".join(
+                f"{_app._SOLVER_LABELS[solver]} {item.runtime_s:.2f} s"
+                for solver, item in results.items()
+            )
+            status = (
+                f"**SIMULATION READY** · {len(results)} solver(s) · "
+                f"ADC `{tuple(result.adc.shape)}` · {runtime_summary}"
+            )
+        if export_error:
+            status += "\n\n**Bundle export unavailable.** " + _app._safe_markdown_code(
+                export_error
+            )
+        self.context.human_room_state.update(
+            result=result, results=dict(results), export_error=export_error
+        )
+        self.context.human_room_download_status.visible = False
+        self.context.gui_session_state["dynamic_cacheable"] = True
+        self.context.human_room_results.objects = [
+            _app._human_room_results_view(
+                results, self.context.pn, self.context.go, plot_template=self.context.plot_template
+            )
+        ]
+        self.context.human_room_status.object = status
+        self.context.human_room_diagnostics_status.object = (
+            "Choose a preview time within a completed solver's simulated window, "
+            "then show solver overlays."
+        )
+        self.context.remember_result_settings("dynamic", run_settings)
+        self.context.persist_gui_session()
+
+    def _end_incomplete_run(self, status, completed, empty_message, *, run_settings, export_error):
+        if completed:
+            self._present_run_results(completed, run_settings, export_error, status)
+            return
+        self.context.human_room_status.object = status
+        if self.context.result_records["dynamic"] is None:
+            self.context.human_room_results.objects = [
+                self.context.pn.pane.Markdown(empty_message)
+            ]
+        self.context.persist_gui_session()
+
     async def on_run_human_room(self, _event):
-        if self.context.human_room_state["running"] or self.context.gui_activity_state["dynamic"]:
+        if (
+            self._checking_scene_export
+            or self.context.human_room_state["running"]
+            or self.context.gui_activity_state["dynamic"]
+        ):
+            return
+        try:
+            scene_source, scene_filename = self.context.current_human_room_scene()
+            if self.context.human_room_state.get("preview_loading"):
+                raise SceneLoadingError(
+                    "Inputs are still loading. Wait for the preview before starting."
+                )
+        except SceneLoadingError as exc:
+            self.context.human_room_status.object = "**Still loading:** " + str(exc)
+            return
+        except Exception as exc:
+            self.context.human_room_status.object = (
+                "**Scene input unavailable:** " + _app._safe_markdown_code(str(exc))
+            )
             return
         source, filename = self.context.current_human_room_source()
         if source is None:
@@ -852,19 +1214,51 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
                 "End at least one radar frame's chirps long."
             )
             return
+        self._checking_scene_export = True
+        preflight_states = ()
+        export_error = None
+        request_revision = self.context.human_room_state["revision"]
         try:
-            scene_source, scene_filename = await self._prepare_scene()
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.context.human_room_status.object = (
-                "**Scene input load failed:** " + _app._safe_markdown_code(str(exc))
+            run_settings = self.context.capture_result_settings("dynamic")
+            self.context.set_gui_activity("dynamic", True)
+            preflight_states = _app._lock_widget_disabled_states(
+                (
+                    *self.context.human_room_run_input_widgets,
+                    self.context.run_human_room,
+                    self.context.theme_button,
+                )
             )
-            return
-        if scene_source is not self._scene_import:
+            try:
+                await _app.asyncio.to_thread(_app.validate_scene_export, scene_source)
+            except Exception as exc:
+                export_error = str(exc) or type(exc).__name__
+            if request_revision != self.context.human_room_state["revision"]:
+                return
+            if self.context.current_human_room_scene()[0] is not scene_source:
+                raise ValueError(
+                    "The scene changed during validation. Start the simulation again."
+                )
+            if (
+                run_settings["fingerprint"]
+                != self.context.capture_result_settings("dynamic")["fingerprint"]
+            ):
+                raise ValueError("Inputs changed during validation. Start the simulation again.")
+        except Exception as exc:
             self.context.human_room_status.object = (
-                "Scene changed; review the preview before running."
+                "**Unable to start simulation.** " + _app._safe_markdown_code(str(exc))
             )
+            self.context.pn.state.notifications.error(str(exc), duration=8000)
             return
-        run_settings = self.context.capture_result_settings("dynamic")
+        finally:
+            self._checking_scene_export = False
+            _app._restore_widget_disabled_states(preflight_states)
+            if self.context.gui_activity_state["dynamic"]:
+                self.context.set_gui_activity("dynamic", False)
+        if export_error:
+            self.context.pn.state.notifications.warning(
+                "Simulation can run, but bundle export is unavailable: " + export_error,
+                duration=10000,
+            )
         self.context.human_room_state["revision"] += 1
         revision = self.context.human_room_state["revision"]
         self.context.mark_human_room_stale(
@@ -961,108 +1355,34 @@ class HumanRoomWorkflow(Workflow[HumanRoomContext]):
             refresh_progress_status()
             results = await worker_task
             if revision == self.context.human_room_state["revision"]:
-                primary_solver = "hybrid_po" if "hybrid_po" in results else selected_solvers[0]
-                result = results[primary_solver]
-                self.context.human_room_state["result"] = result
-                self.context.human_room_state["results"] = results
-                self.context.gui_session_state["dynamic_cacheable"] = True
-                self.context.human_room_results.objects = [
-                    _app._human_room_results_view(
-                        results,
-                        self.context.pn,
-                        self.context.go,
-                        plot_template=self.context.plot_template,
-                    )
-                ]
-                runtime_summary = " · ".join(
-                    f"{_app._SOLVER_LABELS[solver]} " f"{results[solver].runtime_s:.2f} s"
-                    for solver in selected_solvers
-                )
-                self.context.human_room_status.object = (
-                    f"**SIMULATION READY** · {len(results)} solver(s) · "
-                    f"ADC `{tuple(result.adc.shape)}` · {runtime_summary}"
-                )
-                self.context.remember_result_settings("dynamic", run_settings)
-                self.context.human_room_download.callback = lambda: (
-                    _app._human_room_export(
-                        self.context.human_room_state["result"],
-                        solver_results=self.context.human_room_state["results"],
-                    )
-                    if self.context.human_room_state["result"] is not None
-                    else _app.BytesIO()
-                )
-                self.context.human_room_download.disabled = False
-                self.context.run_human_room_diagnostics_button.disabled = False
-                self.context.human_room_diagnostics_status.object = (
-                    "Choose a preview time within the simulated "
-                    "window, then show solver overlays."
-                )
-                self.context.persist_gui_session()
+                self._present_run_results(results, run_settings, export_error)
         except InterruptedError:
             if revision == self.context.human_room_state["revision"]:
+                status = "**STOPPED** · The simulation stopped at a safe solver boundary."
                 if completed_results:
-                    primary_solver = (
-                        "hybrid_po"
-                        if "hybrid_po" in completed_results
-                        else next(iter(completed_results))
-                    )
-                    self.context.human_room_state["result"] = completed_results[primary_solver]
-                    self.context.human_room_state["results"] = dict(completed_results)
-                    self.context.gui_session_state["dynamic_cacheable"] = True
-                    self.context.human_room_results.objects = [
-                        _app._human_room_results_view(
-                            completed_results,
-                            self.context.pn,
-                            self.context.go,
-                            plot_template=self.context.plot_template,
-                        )
-                    ]
-                    self.context.human_room_download.callback = lambda: (
-                        _app._human_room_export(
-                            self.context.human_room_state["result"],
-                            solver_results=self.context.human_room_state["results"],
-                        )
-                        if self.context.human_room_state["result"] is not None
-                        else _app.BytesIO()
-                    )
-                    self.context.human_room_download.disabled = False
-                    self.context.run_human_room_diagnostics_button.disabled = False
-                    self.context.human_room_diagnostics_status.object = (
-                        "Choose a preview time within a retained "
-                        "solver's simulated window, then show solver overlays."
-                    )
-                    retained = (
-                        f" {len(completed_results)} completed mode result(s) " "were retained."
-                    )
-                else:
-                    retained = ""
-                    if self.context.result_records["dynamic"] is None:
-                        self.context.human_room_results.objects = [
-                            self.context.pn.pane.Markdown(
-                                "The simulation was stopped before any mode "
-                                "completed. Start again to generate results."
-                            )
-                        ]
-                self.context.human_room_status.object = (
-                    "**STOPPED** · The current simulation was terminated at "
-                    f"the next safe solver boundary.{retained}"
+                    status += f" Kept results from {len(completed_results)} completed solver(s)."
+                self._end_incomplete_run(
+                    status,
+                    completed_results,
+                    "The simulation was stopped before any mode "
+                    "completed. Start again to generate results.",
+                    run_settings=run_settings,
+                    export_error=export_error,
                 )
-                if completed_results:
-                    self.context.remember_result_settings("dynamic", run_settings)
-                self.context.persist_gui_session()
         except Exception as exc:  # pylint: disable=broad-exception-caught
             if revision == self.context.human_room_state["revision"]:
-                self.context.human_room_status.object = (
+                status = (
                     "**Simulation failed:** "
                     f"{_app._safe_markdown_code(f'{type(exc).__name__}: {exc}')}"
                 )
                 self.context.pn.state.notifications.error(str(exc), duration=8000)
-                if self.context.result_records["dynamic"] is None:
-                    self.context.human_room_results.objects = [
-                        self.context.pn.pane.Markdown(
-                            "The simulation failed. Correct the settings and start again."
-                        )
-                    ]
+                self._end_incomplete_run(
+                    status,
+                    completed_results,
+                    "The simulation failed. Correct the settings and start again.",
+                    run_settings=run_settings,
+                    export_error=export_error,
+                )
         finally:
             _app._restore_widget_disabled_states(run_input_states)
             if revision == self.context.human_room_state["revision"]:

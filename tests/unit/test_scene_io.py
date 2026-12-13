@@ -3,15 +3,15 @@
 
 """Blender XML/PLY resolution, ZIP lifetime, preview and portable publication."""
 
-import gc
-import copy
-import pickle
 import asyncio
-import threading
+import copy
+from dataclasses import asdict
 from functools import wraps
+import gc
 from importlib import resources
 from io import BytesIO
 import json
+import pickle
 import shutil
 import struct
 from types import SimpleNamespace
@@ -29,9 +29,54 @@ from mmWaveRadar.experiments import (
     run_human_room_experiment,
 )
 from mmWaveRadar.scene_io import scene_preview_meshes
-from mmWaveRadar.gui.app import _bundle_scene_figure, _human_room_export, _human_room_scene_figure
+from mmWaveRadar import scene_io
+from mmWaveRadar.gui.app import (
+    _bundle_scene_figure,
+    _human_room_export,
+    _human_room_scene_figure,
+    _scene_xml_boxes,
+)
 from mmWaveRadar.gui.workflows.human_room import HumanRoomWorkflow
 from mmWaveRadar.measurements import load_bundle
+from mmWaveRadar.scene_editing import RadarPlacement, SceneProject
+
+
+@pytest.mark.parametrize(
+    "xml,radars",
+    [
+        (b"<scene>", None),
+        (
+            b'<scene><shape type="ply"><string name="filename" value="missing.ply"/></shape></scene>',
+            None,
+        ),
+        (b'<scene version="3.0.0"/>', '{"schema_version": 1, "radars": []}'),
+    ],
+)
+def test_failed_zip_validation_immediately_releases_extracted_assets(
+    monkeypatch, tmp_path, xml, radars
+):
+    original = scene_io.TemporaryDirectory
+    owners = []
+
+    def temporary(**kwargs):
+        owner = original(dir=tmp_path, **kwargs)
+        owners.append(owner)
+        return owner
+
+    monkeypatch.setattr(scene_io, "TemporaryDirectory", temporary)
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("scene.xml", xml)
+        archive.writestr("unused.bin", b"unused asset")
+        if radars is not None:
+            archive.writestr("radars.json", radars)
+    load = load_scene_xml if radars is None else SceneProject.load
+    with pytest.raises((ValueError, OSError)) as retained_error:
+        load(data.getvalue(), filename="broken.zip")
+    # Holding the traceback must not retain extracted files until garbage collection.
+    assert retained_error.value
+    assert owners
+    assert not list(tmp_path.iterdir())
 
 
 def ply_bytes(format="ascii"):
@@ -46,6 +91,24 @@ def ply_bytes(format="ascii"):
         )
         + struct.pack(endian + "B3i", 3, 0, 1, 2)
     )
+
+
+def test_scene_zip_runtime_path_expansion_keeps_preview_boxes():
+    opening = b'<scene version="3.0.0">'
+    rest = (
+        b'<shape type="cube" id="room_floor"/>'
+        b'<shape type="ply" id="chair"><string name="filename" value="chair.ply"/></shape>'
+        b"</scene>"
+    )
+    limit = 2 * 1024**2
+    original = opening + b" " * (limit - 1 - len(opening) - len(rest)) + rest
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("scene.xml", original)
+        archive.writestr("chair.ply", ply_bytes())
+    scene, _ = scene_io.load_scene_xml(data.getvalue(), filename="room.zip", max_xml_bytes=limit)
+    assert len(scene) > limit
+    assert [box["id"] for box in _scene_xml_boxes(scene)] == ["room_floor"]
 
 
 @pytest.fixture
@@ -65,13 +128,17 @@ def scene(tmp_path):
     return root / "room.xml"
 
 
-def scene_zip(scene):
+def scene_zip(scene, radar=None):
     out = BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr("export/scene.xml", scene.read_bytes())
         archive.writestr(
             "export/meshes/floor.ply", (scene.parent / "meshes/floor.ply").read_bytes()
         )
+        if radar is not None:
+            archive.writestr(
+                "export/radars.json", json.dumps({"schema_version": 1, "radars": [asdict(radar)]})
+            )
     return out.getvalue()
 
 
@@ -107,41 +174,54 @@ def test_absolute_mesh_path_through_symlinked_source_folder(scene, tmp_path, ali
     assert scene.read_bytes() == runtime.portable_xml == payload
 
 
-def test_absolute_mesh_path_through_symlink_cannot_escape_source_folder(scene, tmp_path):
+def test_absolute_mesh_path_through_symlink_cannot_be_exported(scene, tmp_path):
     outside = tmp_path / "outside.ply"
     outside.write_bytes(ply_bytes())
     alias = scene.parent / "external.ply"
     alias.symlink_to(outside)
     scene.write_bytes(scene.read_bytes().replace(b"meshes/floor.ply", str(alias).encode()))
 
-    with pytest.raises(ValueError, match="within the source directory"):
-        load_scene_xml(scene)
+    runtime, _ = load_scene_xml(scene)
+    assert str(outside).encode() in runtime
+    with pytest.raises(scene_io.SceneExportError, match="within the source directory"):
+        scene_io.validate_scene_export(runtime)
 
 
-@pytest.mark.parametrize("zipped", [False, True])
-def test_missing_mesh_error_names_scene_asset(scene, zipped):
-    (scene.parent / "meshes/floor.ply").unlink()
+@pytest.mark.parametrize("kind", ["file", "zip", "absolute_upload"])
+def test_missing_mesh_error_names_scene_asset(scene, kind):
+    mesh = scene.parent / "meshes/floor.ply"
+    mesh.unlink()
     source = scene
-    if zipped:
+    filename = "room.xml"
+    if kind == "zip":
         archive = BytesIO()
         with zipfile.ZipFile(archive, "w") as out:
             out.writestr("scene.xml", scene.read_bytes())
         source = archive.getvalue()
+        filename = "room.zip"
+    elif kind == "absolute_upload":
+        source = scene.read_bytes().replace(b"meshes/floor.ply", str(mesh).encode())
 
-    with pytest.raises(FileNotFoundError, match="Referenced scene asset was not found"):
-        load_scene_xml(source, filename="room.zip" if zipped else "room.xml")
+    with pytest.raises(
+        FileNotFoundError, match="Referenced scene asset was not found: .*floor.ply"
+    ):
+        load_scene_xml(source, filename=filename)
 
 
 @pytest.mark.parametrize("absolute", [False, True])
-def test_filesystem_scene_rejects_external_asset_before_simulation(scene, tmp_path, absolute):
+def test_filesystem_scene_with_external_asset_can_simulate_but_cannot_export(
+    scene, tmp_path, absolute
+):
     shared = tmp_path / "shared"
     shared.mkdir()
     floor = shared / "floor.ply"
     floor.write_bytes(ply_bytes())
     reference = str(floor) if absolute else "../shared/floor.ply"
     scene.write_bytes(scene.read_bytes().replace(b"meshes/floor.ply", reference.encode()))
-    with pytest.raises(ValueError, match="(relative|directory|outside)"):
-        load_scene_xml(scene)
+    runtime, _ = load_scene_xml(scene)
+    assert str(floor).encode() in runtime
+    with pytest.raises(scene_io.SceneExportError, match="(relative|directory|outside)"):
+        scene_io.validate_scene_export(runtime)
 
 
 def test_corrupt_scene_zip_reports_value_error():
@@ -173,10 +253,11 @@ def test_corrupt_zip_cli_reports_error_before_simulation(tmp_path, monkeypatch, 
         pytest.fail("Invalid scene must fail before simulation")
 
     monkeypatch.setattr(scene_cli, "run_human_room_experiment", unexpected_simulation)
-    result = scene_cli.main(
-        ["--scene", str(source), "--motion", "unused.npz", "--output", str(output), "--quiet"]
-    )
-    assert result == 1
+    with pytest.raises(SystemExit) as raised:
+        scene_cli.main(
+            ["--scene", str(source), "--motion", "unused.npz", "--output", str(output), "--quiet"]
+        )
+    assert raised.value.code == 2
     error = capsys.readouterr().err
     assert "Invalid scene ZIP" in error and "Traceback" not in error
     assert not output.exists()
@@ -194,7 +275,8 @@ def test_scene_supports_copy_and_pickle(scene, operation):
 
 @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
 def test_pickled_scene_owns_resources_after_original_cleanup(scene, protocol):
-    imported, _ = load_scene_xml(scene_zip(scene), filename="room.zip")
+    radar = RadarPlacement(position_m=(1.0, 2.0, 0.35), orientation_deg=(12.0, 0.0, 0.0))
+    imported, _ = load_scene_xml(scene_zip(scene, radar), filename="room.zip")
     serialized = pickle.dumps(imported, protocol=protocol)
     imported.owner.cleanup()
     restored = pickle.loads(serialized)
@@ -202,6 +284,7 @@ def test_pickled_scene_owns_resources_after_original_cleanup(scene, protocol):
     assert restored.source_path.is_file()
     assert len(scene_preview_meshes(restored)) == 1
     assert b"meshes/floor.ply" in restored.portable_xml
+    assert scene_io.scene_radar_placement(restored) == radar
 
 
 def test_scene_copies_keep_resource_owner_and_deepcopy_preview_arrays(scene):
@@ -218,115 +301,118 @@ def test_scene_copies_keep_resource_owner_and_deepcopy_preview_arrays(scene):
 
 
 def test_sync_scene_bounds_do_not_import_pending_upload(monkeypatch):
+    from mmWaveRadar.gui import app
+
     context = SimpleNamespace(
         remote_access=False,
         human_room_scene_upload=SimpleNamespace(value=b"ZIP", filename="room.zip"),
     )
     workflow = HumanRoomWorkflow(context)
+    context.current_human_room_scene = workflow.current_human_room_scene
     monkeypatch.setattr(
-        workflow, "_import_scene", lambda *_: pytest.fail("Synchronous scene import")
+        app, "_load_scene_upload", lambda *_: pytest.fail("Synchronous scene import")
     )
-    assert workflow.current_room_boxes_override() == ()
-    workflow.sync_human_position_bounds()
+    with pytest.raises(scene_io.SceneLoadingError):
+        workflow.current_room_boxes_override()
 
 
-def test_first_gui_scene_import_and_mesh_loading_leave_event_loop_responsive(scene, monkeypatch):
-    pn = pytest.importorskip("panel")
-    pytest.importorskip("plotly")
-    import param
-    from mmWaveRadar.gui import app
+@pytest.mark.parametrize(
+    "library,comment,material,error",
+    [
+        ("../outside.mtl", b"", None, "safe bundle-relative path"),
+        ("floor.mtl", b"", None, "scene asset was not found"),
+        ("floor.mtl", b"", r"map_Kd C:\textures\wood.png", "Remote scene assets"),
+        ("floor.mtl", b"# non-UTF-8: \xff\n", "newmtl wood", "utf-8"),
+    ],
+)
+def test_obj_material_portability_is_checked_on_export(library, comment, material, error):
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as out:
+        out.writestr(
+            "room/scene.xml",
+            '<scene version="3.0.0"><shape type="obj">'
+            '<string name="filename" value="floor.obj"/></shape></scene>',
+        )
+        out.writestr(
+            "room/floor.obj",
+            f"mtllib {library}\n".encode() + comment + b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        )
+        if material is not None:
+            out.writestr("room/floor.mtl", material)
 
-    monkeypatch.setattr(app, "_default_amass_motion_path", lambda: None)
-    application = app.build_app()
-    upload = next(
-        w
-        for w in application.main[0].select(pn.widgets.FileInput)
-        if w.label == "Static environment scene (.xml or .zip, optional)"
+    imported, _ = load_scene_xml(archive.getvalue(), filename="room.zip")
+    assert scene_preview_meshes(imported)[0]["faces"].shape == (1, 3)
+    with pytest.raises(scene_io.SceneExportError, match=error):
+        scene_io.validate_scene_export(imported)
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_pickled_scene_embeds_external_meshes(scene, tmp_path, inline):
+    mesh = scene.parent / "meshes/floor.ply"
+    outside = tmp_path / "external.ply"
+    mesh.rename(outside)
+    reference = str(outside) if inline else "../external.ply"
+    scene.write_bytes(scene.read_bytes().replace(b"meshes/floor.ply", reference.encode()))
+    imported, _ = load_scene_xml(scene.read_bytes() if inline else scene)
+    serialized = pickle.dumps(imported)
+    outside.unlink()
+    restored = pickle.loads(serialized)
+    assert len(scene_preview_meshes(restored)) == 1
+    assert str(outside).encode() not in restored
+
+
+def test_zip_asset_case_is_checked_by_both_preflight_and_import(scene, tmp_path):
+    path = tmp_path / "case.zip"
+    with zipfile.ZipFile(path, "w") as out:
+        out.writestr("scene.xml", scene.read_bytes())
+        out.writestr("meshes/Floor.ply", ply_bytes())
+    for check in (scene_io.scene_zip_radar_placement, load_scene_xml):
+        with pytest.raises(FileNotFoundError, match="meshes/floor.ply"):
+            check(path)
+
+
+@pytest.mark.parametrize("other_mesh", [False, True])
+def test_obj_preview_checks_total_geometry_limits_before_mitsuba_loading(
+    tmp_path, monkeypatch, other_mesh
+):
+    import mitsuba as mi
+
+    if mi.variant() is None:
+        from sionna.rt import load_scene_from_string
+
+        load_scene_from_string('<scene version="3.0.0"/>')
+    path = tmp_path / "room.xml"
+    shapes = [
+        '<shape type="obj"><string name="filename" value="floor.obj"/></shape>',
+    ]
+    if other_mesh:
+        (tmp_path / "first.ply").write_bytes(ply_bytes())
+        shapes.insert(0, '<shape type="ply"><string name="filename" value="first.ply"/></shape>')
+    path.write_text("<scene>" + "".join(shapes) + "</scene>")
+    (tmp_path / "floor.obj").write_bytes(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\n")
+    imported, _ = load_scene_xml(path)
+    total_limit = 6 if other_mesh else 3
+    monkeypatch.setattr(scene_io, "_MAX_PREVIEW_VERTICES", total_limit)
+    load = mi.load_string
+
+    def load_earlier_mesh(xml):
+        assert "floor.obj" not in xml, "Native parsing of the oversized mesh started"
+        return load(xml)
+
+    monkeypatch.setattr(mi, "load_string", load_earlier_mesh)
+    with pytest.raises(ValueError, match=f"Scene preview exceeds the {total_limit}-vertex limit"):
+        scene_preview_meshes(imported)
+
+
+def test_cube_preview_supports_the_editable_xml_size():
+    # Keep a large valid text node so serialization cannot discard the padding.
+    padding = b" " * (2 * 1024**2)
+    payload = (
+        b'<scene><shape type="cube" id="floor"/><string name="padding" value="'
+        + padding
+        + b'"/></scene>'
     )
-    callback = next(
-        w.fn
-        for w in upload.param.watchers["value"]["value"]
-        if w.fn.__name__ == "on_human_room_controls"
-    )
-    with param.parameterized.discard_events(upload):
-        upload.filename = "room.zip"
-        upload.value = scene_zip(scene)
-    main_thread = threading.get_ident()
-    started, release = threading.Event(), threading.Event()
-    import_threads, mesh_threads = [], []
-    real_import, real_geometry = app._load_scene_upload, app._scene_preview_geometry
-
-    def gated_import(*args, **kwargs):
-        import_threads.append(threading.get_ident())
-        assert threading.get_ident() != main_thread
-        started.set()
-        assert release.wait(5)
-        return real_import(*args, **kwargs)
-
-    def checked_geometry(*args, **kwargs):
-        mesh_threads.append(threading.get_ident())
-        assert threading.get_ident() != main_thread
-        return real_geometry(*args, **kwargs)
-
-    monkeypatch.setattr(app, "_load_scene_upload", gated_import)
-    monkeypatch.setattr(app, "_scene_preview_geometry", checked_geometry)
-
-    async def exercise():
-        task = asyncio.create_task(callback(None))
-        try:
-            assert await asyncio.to_thread(started.wait, 2)
-            heartbeat = asyncio.Event()
-            asyncio.get_running_loop().call_soon(heartbeat.set)
-            await asyncio.wait_for(heartbeat.wait(), 0.5)
-            assert not task.done()
-        finally:
-            release.set()
-        await asyncio.wait_for(task, 10)
-        await callback(None)
-
-    asyncio.run(exercise())
-    assert len(import_threads) == len(mesh_threads) == 1
-    assert callback.__self__._scene_import is not None
-
-
-def test_old_scene_import_cannot_overwrite_new_upload(monkeypatch):
-    upload = SimpleNamespace(value=b"old", filename="old.zip")
-    workflow = HumanRoomWorkflow(
-        SimpleNamespace(remote_access=False, human_room_scene_upload=upload)
-    )
-    started, release = threading.Event(), threading.Event()
-
-    def gated_import(raw, filename):
-        if filename == "old.zip":
-            started.set()
-            assert release.wait(5)
-        return raw, ({"id": filename},)
-
-    monkeypatch.setattr(workflow, "_import_scene", gated_import)
-
-    async def exercise():
-        old_task = asyncio.create_task(workflow._prepare_scene())
-        try:
-            assert await asyncio.to_thread(started.wait, 2)
-            upload.value, upload.filename = b"new", "new.zip"
-            await workflow._prepare_scene()
-        finally:
-            release.set()
-        await asyncio.wait_for(old_task, 5)
-        assert workflow.current_human_room_scene() == (b"new", "new.zip")
-        assert workflow.current_room_boxes_override() == ({"id": "new.zip"},)
-
-    asyncio.run(exercise())
-
-
-def test_bundle_scene_preview_failure_does_not_block_data(scene, monkeypatch):
-    from mmWaveRadar.gui import app
-
-    def failed_preview(_scene):
-        raise ValueError("scene PLY exceeds preview geometry limits")
-
-    monkeypatch.setattr(app, "_scene_preview_geometry", failed_preview)
-    assert app._bundle_scene_boxes(scene) == ()
+    assert _scene_xml_boxes(payload)[0]["id"] == "floor"
 
 
 @pytest.mark.parametrize("format", ["ascii", "binary_little_endian", "binary_big_endian"])
@@ -358,7 +444,7 @@ def test_gui_zip_cache_keeps_assets_alive_for_preview_and_export(scene):
         human_room_scene_upload=SimpleNamespace(value=scene_zip(scene), filename="room.zip"),
     )
     workflow = HumanRoomWorkflow(context)
-    imported, name = workflow.current_human_room_scene()
+    imported, name = asyncio.run(workflow.prepare_scene_inputs())
     assert name == "room.zip" and imported.source_path.is_file()
     assert workflow.current_human_room_scene()[0] is imported
     assert len(scene_preview_meshes(imported)) == 1

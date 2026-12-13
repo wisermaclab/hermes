@@ -106,7 +106,7 @@ def bedroom_scene_xml_for_boxes(room_boxes) -> str:
 
 
 def prepared_room_scene_xml_for_boxes(room_boxes) -> str:
-    """Serialize a furnished or empty tutorial room, preserving its materials."""
+    """Serialize a prepared room with its transforms and material assignments."""
 
     boxes_by_id = {str(box["id"]): box for box in room_boxes}
     root = ET.fromstring(BEDROOM_SCENE_XML)
@@ -120,6 +120,8 @@ def prepared_room_scene_xml_for_boxes(room_boxes) -> str:
             root.remove(shape)
             continue
         box = boxes_by_id[shape.attrib["id"]]
+        if "material_id" in box:
+            shape.find("./ref[@name='bsdf']").set("id", str(box["material_id"]))
         transform = shape.find("./transform[@name='to_world']")
         scale = transform.find("./scale")
         translate = transform.find("./translate")

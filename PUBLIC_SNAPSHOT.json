@@ -9,12 +9,12 @@
     {
       "mode": "100644",
       "path": "CHANGELOG.md",
-      "sha256": "bfb609efe344ad49c8dcf3d5b8fc62ddadefba8edeff014cf3c8a1d86f942594"
+      "sha256": "e551761da25a2333aecb2daf512e3beb514c8ce88c22086b3c8789a7e717dbb2"
     },
     {
       "mode": "100644",
       "path": "CITATION.cff",
-      "sha256": "06964b6ea538d009309135e045f456f83279795dcaf9bf53446a7d6b25046e19"
+      "sha256": "ab8e9361b3f6fd6a8bc33ec74f22a2d012f220bda28bb868a9bd660c5edcedad"
     },
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "README.md",
-      "sha256": "c195b92033919b5435e68a65f3fa5b83c98e569f89757da6da04e78d1c55a195"
+      "sha256": "dffc073c373d99638679b4b091f7bdc7bda3539973e9fc053f624bcdee995bc9"
     },
     {
       "mode": "100644",
@@ -84,7 +84,7 @@
     {
       "mode": "100644",
       "path": "configs/human_room.json",
-      "sha256": "62ae393833cc6348cf59bcbc9f9e92ab9cecd4b2d86fc9d5cbc8d1ed6d4b68db"
+      "sha256": "db36df22780b16aa5b0e412ec3fe12911a9b24922a3615abb7273bb67efeb96f"
     },
     {
       "mode": "100644",
@@ -104,7 +104,7 @@
     {
       "mode": "100644",
       "path": "data/scenes/empty_room.xml",
-      "sha256": "8663140012537a4a8d7d243ff585d845ccc13825adc57773e165dd0719df6234"
+      "sha256": "1cff1f49a985977ecda85bb1e6b54a60323beb08a1e449552141c6736be7563c"
     },
     {
       "mode": "100644",
@@ -254,7 +254,7 @@
     {
       "mode": "100644",
       "path": "docs/api/index.html",
-      "sha256": "e18fd8572e16b7ed5c1856c3bea2c14603b232ad8469acd0ead435eff1362ef0"
+      "sha256": "9b2d3b828501c0f105d55f0510e035dee23f160c35cf85cbb02f5de07acd04ee"
     },
     {
       "mode": "100644",
@@ -264,7 +264,7 @@
     {
       "mode": "100644",
       "path": "docs/limitations.md",
-      "sha256": "4b2f00d2c248fa334f281105b782f5860fbce72209f1bce069718cb05e7a1c1e"
+      "sha256": "c364d3692b1d2226cf61d9ca2f7cfc1ffebf52a809e6d53ce68dbc3cf5d80751"
     },
     {
       "mode": "100644",
@@ -289,12 +289,12 @@
     {
       "mode": "100644",
       "path": "docs/scientific_validation.md",
-      "sha256": "0e6c901d3e35b9b6d1a9cab51091127566498259d0605c85ea026d2401f15b64"
+      "sha256": "599189ef4c38df847e432e7e482a8763fa436597e0309c793cc7215de5cb569e"
     },
     {
       "mode": "100644",
       "path": "docs/stability.md",
-      "sha256": "da8d4a56f987cb4fefa950547ced7e37bbf0c81dd85739201ff9dcb89d91e3d6"
+      "sha256": "59f888efb12557d410fb338514c1fe1032c3ca84a17276c4b870de52566600e3"
     },
     {
       "mode": "100644",
@@ -304,17 +304,17 @@
     {
       "mode": "100644",
       "path": "docs/tutorial/index.html",
-      "sha256": "94f74daf2de6af48a2106bac05cf161613fde67be22b7b208af9a716940112c0"
+      "sha256": "8f75f8e1cfd63354b2d48f4e85791c23285dc143e5ca65cce0fb33d8ee032f92"
     },
     {
       "mode": "100644",
       "path": "docs/user_guide.md",
-      "sha256": "2942d7ee8b6c89f01eaf89a14875ed4aacd49d7a2b490d41cf9fa0c0141e88aa"
+      "sha256": "337e894083899b3b16ef3ff9f45fc58bb38c51a63bb55c6471bd0840638b9ecf"
     },
     {
       "mode": "100644",
       "path": "pyproject.toml",
-      "sha256": "03ebbc887e858b719a7d10aa9f9f3c152fae5158850fc3af9e5e16757c0bbbad"
+      "sha256": "fa52e6c8e2349c1ebdee76db2ff5377108bd3ad0e337bae766e7364ef5d4d7f1"
     },
     {
       "mode": "100644",
@@ -429,7 +429,7 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/experiments/human_room.py",
-      "sha256": "c13b8a942668ea6324822095757cfef5a22fb766a327670042b1b6fdf123667d"
+      "sha256": "09a4c41723912486befcd1dab656133fa2c9f1ebd3483fbd5552b508fc9d2307"
     },
     {
       "mode": "100644",
@@ -439,17 +439,17 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/experiments/physics_microscope.py",
-      "sha256": "03a33e8eaa6cb51d4c24855f1436127f17415a6f3908e68428fbf0a04f2ade0a"
+      "sha256": "6a446741f526a816efc186bf758608502160e22b23984368073c2730650eef2b"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/experiments/radar.py",
-      "sha256": "b67fb2df1baa041950d49fdf6722d3fb35f7a387c8689d0f6a65b6a2cbfb1af4"
+      "sha256": "1b1a41894d8d97e2563a108cbb9740ed883ef162bec5a23cac33e65f31147cdc"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/experiments/settings.py",
-      "sha256": "3b3db2d6ee93cd9274ae88af59f70b5a1d9dfbb327e31de509bf0f2fd571aa17"
+      "sha256": "166f8009d899182b64046c1ad5bda41a145963282cbf59e3df1c53a369e17535"
     },
     {
       "mode": "100644",
@@ -469,22 +469,22 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/app.py",
-      "sha256": "76d19c4355bc96ff8cd52e4a8c00fd471bd791fe24978da8885cff8d3f06eb74"
+      "sha256": "6e833932901edc70c32b08bae415c4b8b3248b26d3319053e0e50f56222856b8"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/assembly.py",
-      "sha256": "31398d51800d4283c665be44c12c4bf47432323eafb0a03a90610a36e7b36a4d"
+      "sha256": "c4d9449ce1cb85d0a97e420c3d5203517baad5fe35f76c2b425a3aa4b449138f"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/cli.py",
-      "sha256": "fbcbf1e61884a19bdef79fc67f7c1ca9a52511f48070e8c0997477c4fa3eba76"
+      "sha256": "8a52e41d94a69fe6490f01aa000b07bfab6b9bee170934ff73978b3b153e63a9"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/interaction_scripts.py",
-      "sha256": "405c5cc2c60996dc22968966f8ed304ab3c4fec527eb8eb1ebf5b498fe93bc2c"
+      "sha256": "56f5222af4dadb2ee49cabcc1b7cdbea8bf5c77cef88b3061bb95c7addbc13a3"
     },
     {
       "mode": "100644",
@@ -494,7 +494,32 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/scene_cli.py",
-      "sha256": "fa6024c9484b6447db3c7ef776e4cff722781d96c52793ae515192e804352684"
+      "sha256": "947ced99e270928fafbfaab7bb0385ac58bdfcca2e9b430e727d571ef4789c7c"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/gui/scene_editor.py",
+      "sha256": "e958ecb39415ad2326257bebd3c15d70b4d932ff631f33e64c2831d59e8071a6"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/gui/scene_editor_drag.py",
+      "sha256": "7898759aa9776b868a9956509468e70d4e273aa67ed95acb036fc71f2afa9dce"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/gui/scene_editor_interaction.py",
+      "sha256": "8161fbaf0575e932e3a94f38c58f34c79d8881c4afa5bdcb40c5eedd13dffe1b"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/gui/scene_editor_placement.py",
+      "sha256": "9cfb8be809c215a3eaf55d5e06d3ca1a566aebd35a89a2a962cadb9cf8563fda"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/gui/scene_editor_plan.py",
+      "sha256": "681b3b17408dadaac0b11005b39738347d63f0d7524413212950c557d6365728"
     },
     {
       "mode": "100644",
@@ -504,12 +529,12 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/application.py",
-      "sha256": "aac151467de7324dffee074e55ed6d0b820eb6e8da51edececa8b90726d46ba5"
+      "sha256": "99409d6208c09b6adc227b64fa9ae5da5462ad03b99963dcdd0315183b38653e"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/base.py",
-      "sha256": "1c36c74da4307175bdc0b1d3b47168b67ff6c39f6d85aa3c9b4093702c10a5bb"
+      "sha256": "779673c5a470f0dd26df320298a0988f008b98d402f022e96d4f4d2a25996abd"
     },
     {
       "mode": "100644",
@@ -519,12 +544,12 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/contexts.py",
-      "sha256": "7f213b2b3bce5f11957fd0e0fdfa26ee72cb52471fe31000251e44661300706a"
+      "sha256": "59d965f8ad394899a93d12c83dc26d3f9d611f6f986b44ced5227c41d07286f6"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/human_room.py",
-      "sha256": "02928bbd09fdd97e2970b925c5396d44ff700e67a4ab7b4a4887de717cf0ba5a"
+      "sha256": "f8b911cb61747e124990e4eb3d606f0d4f5d42a8010d7a3dabb58a65f6bd82e0"
     },
     {
       "mode": "100644",
@@ -534,17 +559,17 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/session.py",
-      "sha256": "691e9d5e90596d5bd98024220406523561fecd93bb784bce5837aaa2ca0d6fdd"
+      "sha256": "9de0d965dec15e0b0f39ee9a8b621eda712d923dc9d86069e3fab091439cba53"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/settings.py",
-      "sha256": "8124eba3e92bdd2ef285f400c0055d5d6d17dcab265b071eca47feb89b39b8e1"
+      "sha256": "f419bc66fe1871e9e14b7a9180dcd454fa016ab794e8d75a6fc1e200d1e9e2c2"
     },
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/gui/workflows/static_target.py",
-      "sha256": "ab78b1877245a87339c263a7ce7b4011746014029056103b4ee30e0db7232f32"
+      "sha256": "eb85d71422973b97982750aadcc5342a17b192cf72cbd4a1bbab212a0dd9590e"
     },
     {
       "mode": "100644",
@@ -618,8 +643,18 @@
     },
     {
       "mode": "100644",
+      "path": "src/mmWaveRadar/scene_editing.py",
+      "sha256": "a6d8956ca2f0dc7d8f6c7a01794b844ef7c6410a69e7cbc901df4d3e9b468f74"
+    },
+    {
+      "mode": "100644",
       "path": "src/mmWaveRadar/scene_io.py",
-      "sha256": "796ecf550c245a8e6003a01a34e03b8559bcae76de452658034c6809801898e0"
+      "sha256": "6b803a28c8df640ef552483dc89c66f565ed88990fae3ac720691aafbe57ad0e"
+    },
+    {
+      "mode": "100644",
+      "path": "src/mmWaveRadar/scene_placement.py",
+      "sha256": "0db514cbb62d3b5ef0eac120b7d9cc116b56e42f4fb1f7e20fa6f23b01aba80c"
     },
     {
       "mode": "100644",
@@ -659,7 +694,7 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/simulation/env_human_coupling.py",
-      "sha256": "0f09d294e4e8cf075b6fac67df6d92d51e7edc3f6d33e97971baa32ac293de53"
+      "sha256": "622c9f2237a21e5cedaff01e86c353f503d32c17647ec0bd75a68546cfdb899e"
     },
     {
       "mode": "100644",
@@ -744,7 +779,7 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/simulation/simulator.py",
-      "sha256": "53c11c5b9196c2602fa59cff527c6f1e31cd31f76531bbf00cb0ddf97364cc3a"
+      "sha256": "9b0cdcebe4ed906b791911eeb6e6bec0ce1b448eb60ffe4925c30247287635e5"
     },
     {
       "mode": "100644",
@@ -764,7 +799,7 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/simulation/types.py",
-      "sha256": "c27a950646c4920ea9b7b8147ef80abb02216550a9d2c4dd772f0d1a19c200cd"
+      "sha256": "2fba5456e7f3036d504422f53dbec0db3e21f8ee07e15df9c354801d429adf5a"
     },
     {
       "mode": "100644",
@@ -789,7 +824,7 @@
     {
       "mode": "100644",
       "path": "src/mmWaveRadar/tutorial_support.py",
-      "sha256": "d6e6edb003ee6932b08408fbcc23a43fe6b081f9330e9904ff8aba9825050d71"
+      "sha256": "025f1ee813b40b60e7bb75469211f02abb73a99ea7bf7e477c2a7e14227ebd90"
     },
     {
       "mode": "100644",
@@ -808,13 +843,18 @@
     },
     {
       "mode": "100644",
+      "path": "tests/browser/test_scene_editor_context_menu.py",
+      "sha256": "c5e950fbc38f93dd2d6f833dfb6445ee23ea2c5b792cfe255d17d1f80729f9e4"
+    },
+    {
+      "mode": "100644",
       "path": "tests/unit/sensing_test_helpers.py",
       "sha256": "1718940bf522e036e868f047ddc1b2860b85c51a3d12ec545989d4af27117fa0"
     },
     {
       "mode": "100644",
       "path": "tests/unit/test_adc_artifact.py",
-      "sha256": "44c2f321f6ad55dde4a27943b4133f8ad3e075c357d040e2e8d23d49dcd8119e"
+      "sha256": "15bc9a1d9f6ac3bfbadad454b425fd75dec23e192f22e674819de70736a5e937"
     },
     {
       "mode": "100644",
@@ -854,7 +894,7 @@
     {
       "mode": "100644",
       "path": "tests/unit/test_bundle_writer.py",
-      "sha256": "088fa729a9e3ee5c59f70181e53ab3ff2981c9de5ed403083e12a39ac1955a74"
+      "sha256": "6c91c35cd7a143439fb46e0a89814b9010965e3937502c8d6a7b1fc70b6eae21"
     },
     {
       "mode": "100644",
@@ -884,22 +924,32 @@
     {
       "mode": "100644",
       "path": "tests/unit/test_grouped_settings.py",
-      "sha256": "1a0401292ddb7638cd028bd7c25404f1c33e3140c6fd4af377c79539d1d915b1"
+      "sha256": "1fa6252bf7b1ea0c3104cc91b2eb234d7fcd71b9b5d2fa9ff9ca5894a322ab57"
     },
     {
       "mode": "100644",
       "path": "tests/unit/test_gui_app.py",
-      "sha256": "23048dc43cc783e79ef09fdc000d7e465fddde0bfbc0e74cdc3087d4064a3abf"
+      "sha256": "23f114d07c390b954765279eda039d85c484d0cc2104fa22900346ac6b9fc584"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_gui_radar_frame.py",
+      "sha256": "fabf051018b6bfb3e2049c25edfccedcee5ccc5744a3d0f1174767d922866c23"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_gui_scene_editor.py",
+      "sha256": "941f3b9fd4599d2b640a1fbb3dff3ae3ded4460cdd47abe708167a68d23242c0"
     },
     {
       "mode": "100644",
       "path": "tests/unit/test_gui_workflows.py",
-      "sha256": "74cc4abc9810407b8ceb5cdb0b65d6594337b90adc287e03ac61947dcb38732d"
+      "sha256": "742bbfc2ed68107a1685f6032749f4282ce7b5e572aba75e4c749126a574384d"
     },
     {
       "mode": "100644",
       "path": "tests/unit/test_human_room_cli.py",
-      "sha256": "d0a7ae7876f28addbba2a42f0d0ec9fd5498dc74dac217720a0082628d9f340d"
+      "sha256": "cc2275f2df68027e02171379419ee26f51445cf26a8aa0e1845fcd7fadff6db5"
     },
     {
       "mode": "100644",
@@ -949,7 +999,7 @@
     {
       "mode": "100644",
       "path": "tests/unit/test_po_torch_integration.py",
-      "sha256": "603de8e092bc115f80a81da1be3ea60ab593bbaeb3d851c6cffdf13be5cd451c"
+      "sha256": "b5f80fef1caadcf1ebcc163c649e093c990260c5596f0f150c1580b129221334"
     },
     {
       "mode": "100644",
@@ -998,13 +1048,38 @@
     },
     {
       "mode": "100644",
+      "path": "tests/unit/test_scene_editing.py",
+      "sha256": "2f891f18b497c8fe2f7ca354413c9df8086d658eeaa1a439ad20a57a78f10cdf"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_scene_followup_regressions.py",
+      "sha256": "086202120e8d33386f73c39632415825a9b79daf741d9b1258cc6f001a07fcb6"
+    },
+    {
+      "mode": "100644",
       "path": "tests/unit/test_scene_io.py",
-      "sha256": "3e3a3d5e8e3e521c7d479d18d34655f6a462fe56b0664cfa6c966d06ab720777"
+      "sha256": "9931556ca0a584416be62f7e6a6c1b5905f92839574e3e1b4365ab67ac3e3b13"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_scene_lifecycle_regressions.py",
+      "sha256": "bc86396405132dd67f7bce925d78deaf39c475f8af1ccf4e2fb2dc7cf90d3766"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_scene_placement.py",
+      "sha256": "aa5f80a2571a782d8e6210a5cf955bf8774dc2ef0f052608b876a28892d30f88"
+    },
+    {
+      "mode": "100644",
+      "path": "tests/unit/test_scene_review_regressions.py",
+      "sha256": "f5fe5c39f537c9a486186ec6540c8bc8d13627a96eb31987129cc8ef061c3d68"
     },
     {
       "mode": "100644",
       "path": "tests/unit/test_scientific_validation.py",
-      "sha256": "bfd97c99e8580240a812139b325e8985c060bbd0a53d8920b9209904d4d9bed0"
+      "sha256": "58aa83f3b2baf8c693dccc9b8f5e85babe123064d5d64a7a80b6a24238042222"
     },
     {
       "mode": "100644",
@@ -1114,7 +1189,7 @@
     {
       "mode": "100644",
       "path": "tests/unit/test_solver_diagnostics.py",
-      "sha256": "390a9a5dd8b59c16506f141b55131dd68f808bc995d72c6bd08bcf8b19850ff8"
+      "sha256": "2dfa88b742e1b10a068d9840db1a198d13d42c3408237db6ce25ce3352143b95"
     },
     {
       "mode": "100644",
@@ -1154,7 +1229,7 @@
     {
       "mode": "100644",
       "path": "tools/adc_converter/pyproject.toml",
-      "sha256": "ce1c182488b02697dc329fedee56b1f4be15db38a3cd4e3f8288911ae5c19ed5"
+      "sha256": "e165189c7522fed9b8560febb64c263efc7d4526357b1d122faf813464ec9a7d"
     },
     {
       "mode": "100644",
@@ -1219,7 +1294,7 @@
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/archives.py",
-      "sha256": "a2a3728f556456dbb555f47f06748de870983315cce76e1ca7dbbae2f2691e68"
+      "sha256": "147e5c0e1e6bcd31475908352772e4378af45ff4ff0e5f8132db7dc339ead806"
     },
     {
       "mode": "100644",
@@ -1279,12 +1354,12 @@
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/integrity.py",
-      "sha256": "2270c17032a8654c4e30e123882917a4eec185f1e477aaa73b45df813273f90a"
+      "sha256": "3e83b2c93a38cca775ada4807926debeedc392ee72d94a4c18e04446fe40318e"
     },
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/matlab.py",
-      "sha256": "8d777930e5d260b3f1ddb268fdbcfd2d19a902aea9a18c850201685abd227e7d"
+      "sha256": "06c64d0ba57d20a4c2ccdcdda754a93194bcb6af52aa1b30bea1400c66dacca6"
     },
     {
       "mode": "100644",
@@ -1304,7 +1379,7 @@
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/paths.py",
-      "sha256": "198adeb5e7a45fb284e33842de8e280e280f303885d49f2507cc811c54f3cbad"
+      "sha256": "2df7f29f9d26ad8ffc488b7396b00a2928d49207f54de472e22a63891eb46052"
     },
     {
       "mode": "100644",
@@ -1344,12 +1419,12 @@
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/scene_assets.py",
-      "sha256": "18a4c66355f2d678c0c8c1b10cf14d51c558e648267dfee253ce8ac21e9c0fdc"
+      "sha256": "9cced7e0ced78c0c8fb68374e6636f0ac63b287f363d546868b850a7d4167bcc"
     },
     {
       "mode": "100644",
       "path": "tools/bundle_prepare/writer.py",
-      "sha256": "868a6696ade2d2d0bfd60b88aee387ac801eb30e07ac26299a9d4bd075bb2666"
+      "sha256": "b775ebd3f0680b9d89ffdb01d536667e62d89cae339f9e7b585022c85cf0b06f"
     },
     {
       "mode": "100644",
@@ -1519,6 +1594,6 @@
   ],
   "policy_sha256": "2566472853f2130c2a1f93e5c619adcc7e115c1b79e5c0793362f8b168a87b8f",
   "schema_version": 1,
-  "source_commit": "d9081d035c3356b01a64e1a336da4c9b080bdb8b",
-  "tree_sha256": "b4dad8a25e982e21e5a3897218eb566a7f65f54f8de7f6e0bdbdeaa3396fe7c0"
+  "source_commit": "d13c68675b8a98b646cfdd1d2e220a2463230e18",
+  "tree_sha256": "9dfb6fb6e49bedf21e187dc5c113945a161b84977247d79bdcc892792081843e"
 }

@@ -8,7 +8,10 @@ and dot components. Archive names, output names and existing resource paths use
 the same lexical rules; filesystem containment additionally rejects symlinks.
 """
 
+import errno
+import os
 from pathlib import Path, PurePosixPath
+import stat
 
 WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -76,3 +79,43 @@ def safe_bundle_file(
     if not cursor.is_file():
         raise FileNotFoundError(f"Referenced {missing_kind} was not found: {value}")
     return cursor
+
+
+def publish(temporary: Path, output: Path, *, force: bool) -> None:
+    """Publish a completed file, replacing an existing output only when forced."""
+    if force:
+        os.replace(temporary, output)
+    else:
+        publish_without_overwrite(temporary, output)
+
+
+def publish_without_overwrite(temporary: Path, output: Path) -> None:
+    """Publish a completed file on the same filesystem, preserving existing outputs."""
+    try:
+        os.link(temporary, output)
+        return
+    except OSError as exc:
+        if exc.errno not in {
+            errno.EPERM,
+            errno.ENOTSUP,
+            errno.EOPNOTSUPP,
+            errno.ENOSYS,
+            errno.EXDEV,
+        }:
+            raise
+    # Reserve the name exclusively on filesystems without hard links.
+    with output.open("xb") as reservation:
+        reserved = os.fstat(reservation.fileno())
+    try:
+        os.replace(temporary, output)
+    except BaseException:
+        try:
+            current = output.lstat()
+            if stat.S_ISREG(current.st_mode) and (current.st_dev, current.st_ino) == (
+                reserved.st_dev,
+                reserved.st_ino,
+            ):
+                output.unlink()
+        except FileNotFoundError:
+            pass
+        raise

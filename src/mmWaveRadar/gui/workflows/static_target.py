@@ -208,6 +208,7 @@ class StaticTargetWorkflow(Workflow[StaticTargetContext]):
             "antenna_pattern_mode": self.context.antenna_pattern.value,
             "cosine_3db_beamwidth_deg": self.context.cosine_3db_beamwidth.value,
             "po_integration_mode": self.context.po_integration_mode.value,
+            "po_wideband_integration": self.context.po_wideband.value,
             "po_quadrature_phase_span_scale_rad": self.context.po_phase_span.value,
             "po_curvature_error_rad": self.context.po_curvature.value,
             "po_quadrature_max_refinement_depth": self.context.po_refinement_depth.value,

@@ -7,8 +7,8 @@ Three questions have separate evidence:
 * **Measurement validation:** how closely does a configured model reproduce an
   independent measurement? A synthetic fixture cannot answer this.
 
-The [0.2.0 development report](releases/0.2.0.md) records the current analytic,
-ray-density and measured copper-plate results, including failed or unverified cases.
+The [0.2.0 development report](releases/0.2.0.md) records the analytic, ray-density
+and measured copper-plate results for that version, including failed or unverified cases.
 
 ## Freeze and compare releases
 
@@ -31,10 +31,10 @@ python tools/release_validation.py compare \
 ```bash
 python tools/release_validation.py run \
   --config configs/release_validation.json \
-  --output outputs/release-validation/0.2.0
+  --output outputs/release-validation/0.3.0
 python tools/release_validation.py freeze \
-  --run outputs/release-validation/0.2.0 \
-  --reference /path/to/references/0.2.0 --release 0.2.0
+  --run outputs/release-validation/0.3.0 \
+  --reference /path/to/references/0.3.0 --release 0.3.0
 ```
 
 Output and reference directories must be new. Freeze never overwrites a reference.

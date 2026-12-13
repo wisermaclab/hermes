@@ -12,13 +12,59 @@ import xml.etree.ElementTree as ET
 
 from .paths import portable_relative_path, safe_bundle_file
 
+_MAX_OBJ_LINE_BYTES = 4 * 1024**2
 
-def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, include_data=True):
+
+def count_obj_geometry(
+    handle,
+    *,
+    label,
+    max_vertices,
+    max_triangles,
+    used_vertices=0,
+    used_triangles=0,
+    cancel_check=None,
+):
+    """Count one OBJ against geometry limits that can include earlier meshes."""
+    vertices = triangles = 0
+    line_number = 0
+    while raw_line := handle.readline(_MAX_OBJ_LINE_BYTES + 1):
+        line_number += 1
+        if cancel_check is not None and line_number % 1024 == 0 and cancel_check():
+            raise InterruptedError("Scene import cancelled")
+        if len(raw_line) > _MAX_OBJ_LINE_BYTES:
+            raise ValueError(f"{label} line {line_number} exceeds the 4 MiB line-size limit")
+        parts = raw_line.partition(b"#")[0].split()
+        if not parts:
+            continue
+        if parts[0] == b"v":
+            vertices += 1
+            if used_vertices + vertices > max_vertices:
+                raise ValueError(f"{label} exceeds the {max_vertices:,}-vertex limit")
+        elif parts[0] == b"f":
+            if len(parts) < 4:
+                raise ValueError(f"Invalid {label} face at line {line_number}")
+            triangles += len(parts) - 3
+            if used_triangles + triangles > max_triangles:
+                raise ValueError(f"{label} exceeds the {max_triangles:,}-triangle limit")
+    return vertices, triangles
+
+
+def collect_scene_assets(
+    source,
+    *,
+    preserve_layout=False,
+    xml_payload=None,
+    include_data=True,
+    max_xml_bytes=2 * 1024**2,
+    cancel_check=None,
+):
     """Validate references and optionally read a portable XML/OBJ/MTL file graph.
 
     With include_data=False, opaque mesh/texture bytes are not read. Textual
     dependency files are still traversed, so import and export reject the same
-    missing, external, cyclic, oversized, and colliding resources.
+    missing, external, cyclic, oversized, and colliding resources. Import
+    can set a higher XML limit than the portable bundle format.
     """
     source = Path(source).absolute()
     source_root = source.parent.resolve()
@@ -29,6 +75,8 @@ def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, inc
     files = {}
 
     def visit(path):
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Scene import cancelled")
         name = path.relative_to(source_root).as_posix()
         resolved = safe_bundle_file(
             source_root, name, label="Scene asset", missing_kind="scene asset"
@@ -39,17 +87,18 @@ def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, inc
             raise ValueError("Cyclic scene asset references are unsupported")
         if resolved.stat().st_size > 256 * 1024**2:
             raise ValueError("A scene asset exceeds 256 MiB")
-        payload = (
-            xml_payload
-            if xml_payload is not None and resolved == source
-            else (
-                resolved.read_bytes()
-                if include_data
-                or not preserve_layout
-                or resolved.suffix.lower() in {".xml", ".obj", ".mtl"}
-                else b""
-            )
-        )
+        if xml_payload is not None and resolved == source:
+            payload = xml_payload
+        elif (
+            include_data
+            or not preserve_layout
+            or resolved.suffix.lower() in {".xml", ".obj", ".mtl"}
+        ):
+            payload = resolved.read_bytes()
+        else:
+            # Check readability in preflight without loading large meshes or textures.
+            with resolved.open("rb"):
+                payload = b""
         output_name = (
             (
                 "scene/scene.xml"
@@ -91,8 +140,8 @@ def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, inc
             )
 
         if resolved.suffix.lower() == ".xml":
-            if len(payload) > 2 * 1024**2:
-                raise ValueError("Scene XML exceeds 2 MiB")
+            if len(payload) > max_xml_bytes:
+                raise ValueError(f"Scene XML exceeds {max_xml_bytes // 1024**2} MiB")
             tree = ET.fromstring(payload)
             for node in tree.iter():
                 tag = node.tag.rsplit("}", 1)[-1]
@@ -104,6 +153,8 @@ def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, inc
                         raise ValueError("scene filename references must be non-empty")
                     node.set("value", reference(value))
             payload = ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+            if len(payload) > max_xml_bytes:
+                raise ValueError(f"Rewritten scene XML exceeds {max_xml_bytes // 1024**2} MiB")
         elif resolved.suffix.lower() in {".obj", ".mtl"}:
             lines = []
             for line in payload.decode("utf-8").splitlines():
@@ -118,12 +169,16 @@ def collect_scene_assets(source, *, preserve_layout=False, xml_payload=None, inc
                 )
                 tokens = shlex.split(line, comments=True) if dependency else []
                 if tokens and command == "mtllib":
-                    line = "mtllib " + " ".join(reference(v) for v in tokens[1:])
+                    references = [reference(value) for value in tokens[1:]]
+                    if references != tokens[1:]:
+                        line = shlex.join(["mtllib", *references])
                 elif tokens and (
                     tokens[0].lower().startswith("map_")
                     or tokens[0].lower() in {"bump", "disp", "decal", "refl"}
                 ):
-                    line = " ".join(tokens[:-1] + [reference(tokens[-1])])
+                    rewritten = reference(tokens[-1])
+                    if rewritten != tokens[-1]:
+                        line = shlex.join([*tokens[:-1], rewritten])
                 lines.append(line)
             payload = ("\n".join(lines) + "\n").encode()
         name = output_name or f"scene/{sha256(payload).hexdigest()[:16]}{resolved.suffix.lower()}"

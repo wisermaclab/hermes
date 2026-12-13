@@ -16,12 +16,17 @@ class ApplicationWorkflow(Workflow[ApplicationWorkflowContext]):
         self.context.theme_button.disabled = any(self.context.gui_activity_state.values())
         self.context.settings_button.disabled = any(self.context.gui_activity_state.values())
         self.context.load_motion_preview.disabled = any(self.context.gui_activity_state.values())
+        editor = getattr(self.context, "scene_editor", None)
+        if editor is not None:
+            editor.set_busy(any(self.context.gui_activity_state.values()))
         self.context.refresh_result_validity()
 
     def cancel_session_work(self, _session_context) -> None:
+        self.context.scene_import_cancel.set()
         self.context.physics_state["revision"] += 1
         self.context.physics_state["pending_request"] = None
         self.context.human_room_state["revision"] += 1
+        self.context.human_room_state["preview_revision"] += 1
         self.context.human_room_state["diagnostic_revision"] += 1
         self.context.measurement_state["load_revision"] += 1
         self.context.measurement_state["comparison_revision"] += 1

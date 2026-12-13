@@ -9,6 +9,30 @@ visualizing radar products, and comparing simulations with measurements.
 · [Notebook examples](demo/README.md)
 · [API reference](https://wisermaclab.github.io/hermes/docs/api/)
 
+## What's new since 0.2.0
+
+- **Scene Editor.** Import Blender exports in Mitsuba/Sionna XML with PLY or
+  OBJ meshes. Edit radio materials, place and aim the radar on a live floor
+  plan, then apply the setup to Dynamic Scenes or export it as a scene-and-radar
+  ZIP for the CLI. [Scene Editor guide](docs/user_guide.md#editing-a-scene-directly)
+- **Dynamic Scenes.** Play back human motion in imported rooms and keep uploads,
+  radar placement, and results across theme changes. Use `hermes-gui -np` to
+  skip sign-in for local launches. [GUI guide](docs/user_guide.md#interactive-gui)
+- **Portable result bundles.** Schema v3 packages scene assets and records
+  motion placement and provenance. If bundle export fails, the headless runner
+  saves completed solver results to a recovery NPZ.
+  [Bundle specification](validation/BUNDLE_SPEC.md)
+- **Standalone ADC and MATLAB export.** ADC archives include waveform settings,
+  sample timing, antenna geometry, and I/Q conventions. Convert them to MAT v5
+  or optional MAT v7.3 with `mmwave-adc-to-mat` from the lightweight
+  `hermes-adc-tools` package. [MATLAB converter](tools/adc_converter/README.md)
+- **Wideband PO and polarization.** Use **Wideband PO** in the GUI or
+  `--po-wideband-integration` in the headless CLI. Python PO snapshots
+  support independent complex transmit and receive polarizations.
+  [Solver settings](docs/user_guide.md#solvers-and-settings)
+
+The complete list is in the [changelog](CHANGELOG.md#030---2026-12-13).
+
 ## Simulation solvers
 
 | Solver | Model |
@@ -33,6 +57,8 @@ source .venv/bin/activate
 python -m pip install -e ".[gui]"
 hermes-gui
 ```
+
+Use `hermes-gui -np` (or `--no-password`) to launch without the password sign-in.
 
 The package imports as `mmWaveRadar`. The simulation runtime uses Sionna RT,
 Mitsuba, and Dr.Jit, with CPU or compatible NVIDIA GPU ray tracing. See the
@@ -71,9 +97,9 @@ See also [API and bundle stability](docs/stability.md),
 
 ## Scenes, bundles and MATLAB
 
-- **Blender scenes:** load a Mitsuba/Sionna export as its XML file plus mesh
-  folder, or as one ZIP, in the GUI or with `hermes-human-room --scene`. See
-  [Blender scenes](docs/user_guide.md#blender-scenes).
+- Import an XML/assets ZIP into **Scene Editor** to edit materials and place
+  the radar. The headless runner accepts the same ZIP or a local XML scene and
+  mesh files. See [Blender scenes](docs/user_guide.md#blender-scenes).
 - **Bundles:** exports follow the [bundle specification](validation/BUNDLE_SPEC.md)
   (schema v3; v1/v2 bundles still load). See
   [bundle preparation](tools/bundle_prepare/README.md) to build one from your

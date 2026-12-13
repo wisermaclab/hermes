@@ -7,13 +7,10 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
-import errno
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
-import stat
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -21,35 +18,10 @@ import numpy as np
 from scipy.io import savemat
 
 from .adc import load_adc_npz
+from .paths import publish
 from .safe_npz import DEFAULT_NPZ_LIMITS, NpzLimits
 
 _MAT5_MAX_VARIABLE_BYTES = 2**31 - 4096
-
-
-def _publish_without_overwrite(temporary: Path, output: Path) -> None:
-    try:
-        os.link(temporary, output)
-        return
-    except OSError as exc:
-        if exc.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV}:
-            raise
-    # Filesystems such as exFAT do not implement hard links. Reserve the name
-    # exclusively, then rename the completed MAT payload over that reservation.
-    with output.open("xb") as reservation:
-        reserved = os.fstat(reservation.fileno())
-    try:
-        os.replace(temporary, output)
-    except BaseException:
-        try:
-            current = output.lstat()
-            if stat.S_ISREG(current.st_mode) and (current.st_dev, current.st_ino) == (
-                reserved.st_dev,
-                reserved.st_ino,
-            ):
-                output.unlink()
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def _matlab_value(value: Any):
@@ -177,10 +149,7 @@ def adc_npz_to_mat(
                 do_compression=True,
                 oned_as="column",
             )
-        if force:
-            os.replace(temporary, output)
-        else:
-            _publish_without_overwrite(temporary, output)
+        publish(temporary, output, force=force)
     return output
 
 

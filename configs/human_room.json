@@ -24,6 +24,11 @@
   "motion_source_handedness": "right",
   "motion_source_length_unit": "m",
   "board_model": "IWR6843AOPEVM",
+  "radar_position_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
   "radar_orientation_deg": [
     0.0,
     0.0,
@@ -67,6 +72,7 @@
   "po_visibility_fade_frames": 0,
   "po_visibility_samples_per_face": 1,
   "po_integration_mode": "parent_face_adaptive_analytic",
+  "po_wideband_integration": false,
   "po_quadrature_phase_span_scale_rad": 6.0,
   "po_curvature_error_rad": 0.005,
   "po_quadrature_max_refinement_depth": 3,

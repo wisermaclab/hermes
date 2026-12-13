@@ -78,6 +78,7 @@ class HumanPOSettings:
     po_adaptive_visibility_sampling: bool = POConfig().po_adaptive_visibility_sampling
     po_adaptive_visibility_edge_margin: float = POConfig().po_adaptive_visibility_edge_margin
     po_integration_mode: str = "parent_face_adaptive_analytic"
+    po_wideband_integration: bool = POConfig().po_wideband_integration
     po_quadrature_phase_span_scale_rad: float | None = None
     po_curvature_error_rad: float = 0.005
     po_quadrature_max_refinement_depth: int = 3
@@ -140,6 +141,7 @@ class HumanRoomSettings:
             "motion_source_handedness": self.motion.motion_source_handedness,
             "motion_source_length_unit": self.motion.motion_source_length_unit,
             "radar_orientation_deg": self.radar.orientation_deg,
+            "radar_position_m": self.radar.position_m,
             "board_model": self.radar.board_model,
             "carrier_frequency_hz": self.radar.carrier_frequency_hz,
             "slope_hz_per_s": self.radar.slope_hz_per_s,
@@ -181,6 +183,7 @@ class HumanRoomSettings:
             "po_adaptive_visibility_sampling": self.solver.po.po_adaptive_visibility_sampling,
             "po_adaptive_visibility_edge_margin": self.solver.po.po_adaptive_visibility_edge_margin,
             "po_integration_mode": self.solver.po.po_integration_mode,
+            "po_wideband_integration": self.solver.po.po_wideband_integration,
             "po_quadrature_phase_span_scale_rad": self.solver.po.po_quadrature_phase_span_scale_rad,
             "po_curvature_error_rad": self.solver.po.po_curvature_error_rad,
             "po_quadrature_max_refinement_depth": self.solver.po.po_quadrature_max_refinement_depth,
@@ -230,6 +233,7 @@ class StaticPOSettings:
     """Solver po settings for simulate_static_target."""
 
     po_integration_mode: str = "parent_face_quadrature"
+    po_wideband_integration: bool = POConfig().po_wideband_integration
     po_quadrature_phase_span_scale_rad: float = 1.0
     po_curvature_error_rad: float = 0.005
     po_quadrature_max_refinement_depth: int = 2
@@ -302,6 +306,7 @@ class StaticTargetSettings:
             "antenna_pattern_mode": self.radar.antenna_pattern_mode,
             "cosine_3db_beamwidth_deg": self.radar.cosine_3db_beamwidth_deg,
             "po_integration_mode": self.solver.po.po_integration_mode,
+            "po_wideband_integration": self.solver.po.po_wideband_integration,
             "po_quadrature_phase_span_scale_rad": self.solver.po.po_quadrature_phase_span_scale_rad,
             "po_curvature_error_rad": self.solver.po.po_curvature_error_rad,
             "po_quadrature_max_refinement_depth": self.solver.po.po_quadrature_max_refinement_depth,

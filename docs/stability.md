@@ -1,7 +1,7 @@
 # Versioning, compatibility and citation
 
 HERMES uses package versions independently of bundle and experiment-manifest
-schema versions. The current package is 0.2.0.
+schema versions. The current package is 0.3.0.
 
 During 0.x development, patch releases preserve the documented Python API;
 minor releases may introduce announced breaking changes. Changes and migrations

@@ -22,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 from mmWaveRadar.targets import MeshSequence
 
 from .paths import portable_relative_path, safe_bundle_file
+from .scene_assets import count_obj_geometry
 from .contract import (
     Bundle,
     load_bundle_descriptor,
@@ -53,7 +54,6 @@ _MAX_CAMERA_PIXELS = 25_000_000
 _MAX_CAMERA_DECODED_BYTES = 100 * 1024**2
 _MAX_SCENE_XML_BYTES = 2 * 1024**2
 _MAX_ENVIRONMENT_OBJ_BYTES = 64 * 1024**2
-_MAX_OBJ_LINE_BYTES = 4 * 1024**2
 _MAX_OBJ_VERTICES = 2_000_000
 _MAX_OBJ_TRIANGLES = 4_000_000
 ENVIRONMENT_PATH_KEYS = (
@@ -543,25 +543,13 @@ def _preflight_obj_file(path: Path) -> dict[str, Any]:
     size = path.stat().st_size
     if size > _MAX_ENVIRONMENT_OBJ_BYTES:
         raise ValueError(f"Bundle OBJ is too large: {path}")
-    vertices = 0
-    triangles = 0
     with path.open("rb") as handle:
-        for line_number, raw_line in enumerate(handle, start=1):
-            if len(raw_line) > _MAX_OBJ_LINE_BYTES:
-                raise ValueError(f"Bundle OBJ line {line_number} exceeds the line-size limit")
-            parts = raw_line.strip().split()
-            if not parts or parts[0].startswith(b"#"):
-                continue
-            if parts[0] == b"v":
-                vertices += 1
-                if vertices > _MAX_OBJ_VERTICES:
-                    raise ValueError("Bundle OBJ exceeds the vertex limit")
-            elif parts[0] == b"f":
-                if len(parts) < 4:
-                    raise ValueError(f"Invalid bundle OBJ face at line {line_number}")
-                triangles += len(parts) - 3
-                if triangles > _MAX_OBJ_TRIANGLES:
-                    raise ValueError("Bundle OBJ exceeds the triangle limit")
+        vertices, triangles = count_obj_geometry(
+            handle,
+            label="Bundle OBJ",
+            max_vertices=_MAX_OBJ_VERTICES,
+            max_triangles=_MAX_OBJ_TRIANGLES,
+        )
     if size and vertices < 3:
         raise ValueError(f"Bundle OBJ contains too few vertices: {path}")
     if size and triangles < 1:

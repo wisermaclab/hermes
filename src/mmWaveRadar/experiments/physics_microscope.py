@@ -40,6 +40,7 @@ from ..simulation.subarray import group_pairs, local_array_groups, subarray_rada
 from ..radar import FMCWConfig, RadarSensor, get_ti_board_spec
 from ..simulation import (
     MmWaveRadarSimulator,
+    POConfig,
     PhysicalOpticsMaterial,
     po_channel,
     synthesize_adc_from_paths,
@@ -528,6 +529,7 @@ def _po_cube(
     *,
     visibility_samples: int,
     integration_mode: str,
+    wideband_integration: bool,
     quadrature_phase_span_scale_rad: float,
     curvature_error_rad: float,
     quadrature_max_refinement_depth: int,
@@ -554,6 +556,8 @@ def _po_cube(
         receiver_fmcw=radar.fmcw,
         max_frequency_offset_hz=(
             radar.fmcw.slope * (radar.fmcw.num_adc_samples - 1) / radar.fmcw.sampling_frequency
+            if wideband_integration
+            else None
         ),
     )
     azimuth_deg, elevation_deg = radar.local_azimuth_elevation(result.face_centroids)
@@ -647,6 +651,7 @@ def run_static_target_experiment(
     antenna_pattern_mode: str = "cosine",
     cosine_3db_beamwidth_deg: float = 60.0,
     po_integration_mode: str = "parent_face_quadrature",
+    po_wideband_integration: bool = POConfig().po_wideband_integration,
     po_quadrature_phase_span_scale_rad: float = 1.0,
     po_curvature_error_rad: float = 0.005,
     po_quadrature_max_refinement_depth: int = 2,
@@ -721,6 +726,7 @@ def run_static_target_experiment(
                 ),
                 po=StaticPOSettings(
                     po_integration_mode=po_integration_mode,
+                    po_wideband_integration=po_wideband_integration,
                     po_quadrature_phase_span_scale_rad=po_quadrature_phase_span_scale_rad,
                     po_curvature_error_rad=po_curvature_error_rad,
                     po_quadrature_max_refinement_depth=po_quadrature_max_refinement_depth,
@@ -793,6 +799,9 @@ class _StaticTargetRun:
                 "'parent_face_quadrature', 'parent_face_adaptive_analytic', or 'parent_face_far_field_analytic'"
             )
         self.po_phase_span = float(self.settings.solver.po.po_quadrature_phase_span_scale_rad)
+        self.po_wideband_integration = POConfig(
+            po_wideband_integration=self.settings.solver.po.po_wideband_integration
+        ).po_wideband_integration
         if not np.isfinite(self.po_phase_span) or self.po_phase_span <= 0.0:
             raise ValueError("po_quadrature_phase_span_scale_rad must be finite and positive")
         self.po_refinement_depth = int(self.settings.solver.po.po_quadrature_max_refinement_depth)
@@ -996,6 +1005,7 @@ class _StaticTargetRun:
                 self.po_material,
                 visibility_samples=self.visibility_samples,
                 integration_mode=self.po_integration_mode,
+                wideband_integration=self.po_wideband_integration,
                 quadrature_phase_span_scale_rad=self.po_phase_span,
                 curvature_error_rad=self.curvature_error,
                 quadrature_max_refinement_depth=self.po_refinement_depth,
@@ -1131,6 +1141,7 @@ class _StaticTargetRun:
                     "rt_max_paths_per_source": self.rt_path_cap,
                     "po_visibility_samples_per_face": self.visibility_samples,
                     "po_integration_mode": self.po_integration_mode,
+                    "po_wideband_integration": self.po_wideband_integration,
                     "po_curvature_error_rad": self.curvature_error,
                     "po_quadrature_phase_span_scale_rad": self.po_phase_span,
                     "po_quadrature_max_refinement_depth": self.po_refinement_depth,

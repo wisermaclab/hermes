@@ -19,10 +19,11 @@ _MAX_HTTP_BODY_BYTES = 64 * 1024
 _WEBSOCKET_PROTOCOL_OVERHEAD_BYTES = 1024 * 1024
 
 from mmWaveRadar.defaults import default_smpl_model_dir as _default_smpl_model_dir
+from mmWaveRadar.naming import add_removed_options
 
 
 def _websocket_message_limit(max_upload_bytes: int) -> int:
-    """Size a WebSocket message for one base64-encoded FileInput upload."""
+    """Size a WebSocket message for the combined base64 upload payload."""
 
     encoded_bytes = 4 * ((int(max_upload_bytes) + 2) // 3)
     return encoded_bytes + _WEBSOCKET_PROTOCOL_OVERHEAD_BYTES
@@ -123,23 +124,6 @@ def _normalize_websocket_origin(value: str, *, default_port: int) -> str:
     return f"{normalized_host}:{port}"
 
 
-def _set_browser_security_headers(handler) -> None:
-    """Apply anti-framing and token-leakage headers to GUI HTML responses."""
-
-    # Tornado replaces response-mutating methods such as ``set_header`` after
-    # a WebSocket connection has detached from HTTP. Bokeh still evaluates
-    # the authentication provider for ``/ws``, but these document-only headers
-    # are neither supported nor useful on the established WebSocket handler.
-    from tornado.websocket import WebSocketHandler
-
-    if isinstance(handler, WebSocketHandler):
-        return
-    handler.set_header("Content-Security-Policy", "frame-ancestors 'none'")
-    handler.set_header("X-Frame-Options", "DENY")
-    handler.set_header("Referrer-Policy", "no-referrer")
-    handler.set_header("Cache-Control", "no-store")
-
-
 def _build_launch_auth_provider(password: str):
     """Build per-launch authentication checked before Bokeh creates a session."""
 
@@ -152,9 +136,6 @@ def _build_launch_auth_provider(password: str):
     expected_cookie = b"hermes"
 
     class HermesLoginHandler(RequestHandler):
-        def set_default_headers(self) -> None:
-            _set_browser_security_headers(self)
-
         def get(self) -> None:
             self.set_header("Content-Type", "text/html; charset=UTF-8")
             self.write(render_login_page())
@@ -186,7 +167,6 @@ def _build_launch_auth_provider(password: str):
         @property
         def get_user(self):
             def authenticated_user(request_handler):
-                _set_browser_security_headers(request_handler)
                 fetch_site = request_handler.request.headers.get(
                     "Sec-Fetch-Site",
                     "",
@@ -262,13 +242,15 @@ def self_check() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Launch the local HERMES simulator and measurement GUI.",
+        description="Launch the local HERMES simulator and scene editor.",
         epilog=(
-            "The launcher generates a random per-launch password but does "
-            "not provide TLS or user management. Non-loopback binds require "
+            "The launcher generates a random per-launch password by default; "
+            "use -np/--no-password to skip sign-in. It does not provide TLS "
+            "or user management. Non-loopback binds require "
             "--unsafe-allow-remote and should be used only on a trusted, "
             "access-controlled network. Wildcard binds also require an "
-            "explicit --allow-websocket-origin allowlist."
+            "explicit --allow-websocket-origin allowlist. "
+            "For advanced bundle comparison, use mmwave-validation-benchmark --help."
         ),
     )
     parser.add_argument(
@@ -281,7 +263,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--port", type=int, default=5006)
     parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--bundle", type=Path, default=None)
+    parser.add_argument(
+        "-np",
+        "--no-password",
+        action="store_true",
+        help="skip the per-launch password and open the GUI without signing in",
+    )
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument(
         "--unsafe-allow-remote",
@@ -303,6 +290,9 @@ def build_parser() -> argparse.ArgumentParser:
             "--port is used. Wildcards, schemes, and paths are rejected"
         ),
     )
+    add_removed_options(
+        parser, {"--bundle": "mmwave-validation-benchmark --clip BUNDLE --out DIR"}
+    )
     return parser
 
 
@@ -315,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     if remote_access and not args.unsafe_allow_remote:
         parser.error(
             "refusing non-loopback --address without "
-            "--unsafe-allow-remote; the per-launch password does not provide "
+            "--unsafe-allow-remote; the launcher does not provide "
             "TLS or multi-user access control"
         )
     if _is_unspecified_address(args.address) and not args.allow_websocket_origin:
@@ -339,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     if remote_access:
         print(
-            "WARNING: UNSAFE REMOTE GUI MODE. The per-launch password does "
+            "WARNING: UNSAFE REMOTE GUI MODE. The launcher does "
             "not provide TLS or user management. Use only on a trusted, "
             "access-controlled network. Browser-entered server paths and "
             "custom scene XML are disabled; configure SMPL models on the "
@@ -355,12 +345,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    from tornado.web import RequestHandler
+    from tornado.web import OutputTransform, RequestHandler
 
     from .app import (
         _HERMES_ICON_PNG,
         _MAX_MOTION_UPLOAD_BYTES,
         _MAX_SCENE_XML_UPLOAD_BYTES,
+        _MAX_SCENE_ZIP_UPLOAD_BYTES,
         _MAX_STATIC_MESH_UPLOAD_BYTES,
         build_app,
     )
@@ -373,25 +364,42 @@ def main(argv: list[str] | None = None) -> int:
             self.set_header("Cache-Control", "public, max-age=86400")
             self.write(_HERMES_ICON_PNG)
 
-    launch_password = secrets.token_urlsafe(24)
-    cookie_secret = secrets.token_hex(32)
-    auth_provider = _build_launch_auth_provider(launch_password)
-    websocket_message_limit = _websocket_message_limit(
-        max(
-            _MAX_MOTION_UPLOAD_BYTES,
-            _MAX_SCENE_XML_UPLOAD_BYTES,
-            _MAX_STATIC_MESH_UPLOAD_BYTES,
-        )
-    )
-    print(
-        "HERMES per-launch password: " + launch_password,
-        file=sys.stderr,
-    )
+    class HermesPageHeaders(OutputTransform):
+        """Protect document responses independently of login and cookies."""
 
+        def __init__(self, request):
+            self.session_page = request.path in {"/", "/__hermes_login", "/autoload.js"}
+
+        def transform_first_chunk(self, status_code, headers, chunk, finishing):
+            content_type = headers.get("Content-Type", "").partition(";")[0].strip().lower()
+            if status_code != 101 and (
+                self.session_page or content_type == "text/html" or "Location" in headers
+            ):
+                headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+                headers["X-Frame-Options"] = "DENY"
+                headers["Referrer-Policy"] = "no-referrer"
+                headers["Cache-Control"] = "no-store"
+            return status_code, headers, chunk
+
+    auth_options = {}
+    if not args.no_password:
+        launch_password = secrets.token_urlsafe(24)
+        auth_options = {
+            "cookie_secret": secrets.token_hex(32),
+            "auth_provider": _build_launch_auth_provider(launch_password),
+        }
+        print(
+            "HERMES per-launch password: " + launch_password,
+            file=sys.stderr,
+        )
+    websocket_message_limit = _websocket_message_limit(
+        _MAX_MOTION_UPLOAD_BYTES
+        + _MAX_STATIC_MESH_UPLOAD_BYTES
+        + max(_MAX_SCENE_XML_UPLOAD_BYTES, _MAX_SCENE_ZIP_UPLOAD_BYTES)
+    )
     pn.serve(
         {
             "/": lambda: build_app(
-                initial_bundle=None if args.bundle is None else str(args.bundle),
                 remote_access=remote_access,
             )
         },
@@ -401,9 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         title="HERMES",
         websocket_origin=websocket_origins,
         websocket_max_message_size=websocket_message_limit,
-        auth_provider=auth_provider,
-        cookie_secret=cookie_secret,
-        # FileInput sends one base64-encoded upload over Bokeh's WebSocket.
+        transforms=[HermesPageHeaders],
+        # Theme restoration sends all saved uploads in one WebSocket message.
         # Tornado's connection buffer must therefore match Bokeh's bounded
         # message limit. Keep ordinary HTTP request bodies independently tiny
         # so an unauthenticated cross-site form post is still rejected early.
@@ -418,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
                 HermesIconHandler,
             )
         ],
+        **auth_options,
     )
     return 0
 

@@ -368,14 +368,16 @@ const install = () => {
       // playback frame can restore the figure's initial perspective or zoom.
       const camera = readCamera(target) ?? record.camera
       if (camera != null) record.camera = cloneCamera(camera)
+      const changes = typeof args[0] === "string" ? {[args[0]]: args[1]} : args[0]
+      const indices = typeof args[0] === "string" || args.length > 2 ? args[2] : args[1]
       const update = (
         camera == null
           ? originalRestyle(target, ...args)
           : originalUpdate(
               target,
-              args[0],
+              changes,
               {"scene.camera": camera},
-              args[1],
+              indices,
             )
       )
       return Promise.resolve(update)

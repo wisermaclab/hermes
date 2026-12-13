@@ -189,21 +189,25 @@ class SettingsWorkflow(Workflow[SettingsContext]):
         self.context.refresh_result_validity()
 
     async def on_apply_solver_settings(self, _event):
-        motion_changed = self.context.settings_dialog_state["editing"] and any(
-            widget.value != self.context.settings_dialog_state["values"][widget]
+        editing = self.context.settings_dialog_state["editing"]
+        saved = self.context.settings_dialog_state.get("values", {})
+        motion_changed = editing and any(
+            widget.value != saved[widget]
             for widget in self.context.motion_coordinate_widgets.values()
         )
         self.context.settings_dialog_state["editing"] = False
+        editor = getattr(self.context, "scene_editor", None)
+        if editing and editor is not None:
+            editor.sync_board(saved[self.context.board], self.context.board.value)
         self.context.ignored_radar_events.clear()
         self.context.persist_solver_settings()
         self.context.template.close_modal()
         self.context.theme_button.disabled = any(self.context.gui_activity_state.values())
         if motion_changed and self.context.human_room_state["loaded_motion"] is not None:
             await self.context.on_human_room_controls(None)
-        if self.context.rerun_after_apply.value:
-            await self.context.rerun_page(
-                ("static", "dynamic", "comparison")[self.context.tabs.active]
-            )
+        page = {0: "static", 1: "dynamic"}.get(self.context.tabs.active)
+        if self.context.rerun_after_apply.value and page is not None:
+            await self.context.rerun_page(page)
 
     def on_open_settings(self, _event):
         self.context.settings_dialog_state["values"] = {
@@ -217,6 +221,7 @@ class SettingsWorkflow(Workflow[SettingsContext]):
         self.context.settings_dialog_state["phase_spans"] = dict(self.context.phase_span_by_mode)
         self.context.settings_dialog_state["editing"] = True
         self.context.rerun_after_apply.value = False
+        self.context.rerun_after_apply.disabled = self.context.tabs.active not in (0, 1)
         self.context.theme_button.disabled = True
         self.context.template.open_modal()
 

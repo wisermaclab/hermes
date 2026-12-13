@@ -5,10 +5,15 @@
 
 from __future__ import annotations
 
+import errno
 from functools import wraps
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import signal
+import stat
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -98,9 +103,15 @@ def test_current_gui_defaults_are_explicit_and_json_serializable():
     assert config["rt_human_bounces"] == "single"
     assert config["rt_refresh_frames"] == 1 and config["po_refresh_frames"] == 1
     assert config["compute_backend"] == "auto"
+    assert config["po_wideband_integration"] is False
     assert config["motion_source_up_axis"] is None
     assert all(config[key] == value for key, value in scene_cli._SOLVER_SETTINGS_DEFAULTS.items())
     assert json.loads(json.dumps(config)) == config
+
+
+def test_wideband_integration_is_an_explicit_cli_opt_in():
+    assert resolve("--po-wideband-integration")["po_wideband_integration"] is True
+    assert resolve("--no-po-wideband-integration")["po_wideband_integration"] is False
 
 
 def test_radar_flags_use_gui_units_and_zero_based_antennas():
@@ -365,6 +376,44 @@ def test_source_script_automatically_reads_config_from_any_directory(tmp_path):
     assert config["output"] == str(public_root.parent / "results/tutorial-bedroom-bundle.zip")
 
 
+def test_source_script_and_console_use_the_same_zip_radar(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    path = tmp_path / "placed.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("scene.xml", '<scene version="3.0.0"/>')
+        archive.writestr(
+            "radars.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "radars": [
+                        {
+                            "board_model": "AWRL6844EVM",
+                            "position_m": [2, 3, 0.5],
+                            "orientation_deg": [25, -5, 4],
+                        }
+                    ],
+                }
+            ),
+        )
+    flags = ["--scene", str(path), "--dry-run"]
+    process = subprocess.run(
+        [sys.executable, str(root / "tools/run_human_room.py"), *flags],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    automatic = json.loads(process.stdout)
+    console = resolve(*flags)
+    assert automatic["board_model"] == console["board_model"] == "AWRL6844EVM"
+    assert automatic["radar_position_m"] == console["radar_position_m"] == [2, 3, 0.5]
+    assert automatic["radar_orientation_deg"] == console["radar_orientation_deg"] == [25, -5, 4]
+    assert automatic["selected_tx_indices"] == console["selected_tx_indices"] == [0, 1, 2, 3]
+    assert automatic["output"] == str(root.parent / "results/tutorial-bedroom-bundle.zip")
+    assert "Config overrides the scene ZIP" not in process.stderr
+
+
 def test_entire_run_including_output_comes_from_one_file(execution, tmp_path):
     path = tmp_path / "single-file.json"
     path.write_text(
@@ -464,6 +513,7 @@ def test_all_selected_solvers_share_motion_and_export_together(execution):
                 "--output",
                 str(execution.output),
                 "--quiet",
+                "--po-wideband-integration",
             ]
         )
         == 0
@@ -477,6 +527,7 @@ def test_all_selected_solvers_share_motion_and_export_together(execution):
         assert call["motion_start_s"] == 0.1
         assert call["selected_tx_indices"] == [0, 1, 2]
         assert call["compute_backend"] == "auto"
+        assert call["po_wideband_integration"] is True
     assert execution.exported["primary"] is execution.exported["results"]["hybrid_po"]
     assert execution.output.read_bytes() == b"bundle"
 
@@ -648,6 +699,169 @@ def test_output_guard_force_and_failed_run_preserve_existing_file(execution, mon
     assert not list(execution.output.parent.glob(".hermes-scene-*"))
 
 
+@pytest.mark.parametrize("recovery", ["full_disk", "publish_denied"])
+def test_export_failure_recovers_results_even_if_checkpoint_destination_fails(
+    execution, monkeypatch, tmp_path, capsys, recovery
+):
+    import errno
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "output volume full")
+
+    monkeypatch.setattr(scene_cli, "_write_output", no_space)
+    if recovery == "full_disk":
+        emergency_dir = tmp_path / "emergency"
+        emergency_dir.mkdir()
+        reserve = scene_cli._reserve_checkpoint
+        save = scene_cli._write_results_checkpoint
+
+        def save_on_other_volume(path, *args):
+            if path.parent == tmp_path:
+                no_space()
+            save(path, *args)
+
+        monkeypatch.setattr(scene_cli, "_write_results_checkpoint", save_on_other_volume)
+        monkeypatch.setattr(
+            scene_cli,
+            "_reserve_checkpoint",
+            lambda directory=None: reserve(directory or emergency_dir),
+        )
+    else:
+        emergency_dir = tmp_path
+
+        def deny_publication(*args, **kwargs):
+            raise PermissionError("cannot name checkpoint")
+
+        monkeypatch.setattr(scene_cli, "_publish_checkpoint", deny_publication)
+
+    assert scene_cli.main(["--output", str(execution.output), "--quiet"]) == 3
+    assert not execution.output.exists()
+    [checkpoint] = emergency_dir.glob(".hermes-results-*.results.npz")
+    with np.load(checkpoint, allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["hybrid_po_adc"], np.zeros((1, 1, 1, 1)))
+        assert "output volume full" in data["bundle_export_error"].item()
+    assert f"Saved results checkpoint to {checkpoint}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", ["unportable_scene", "output_race"])
+def test_unwritten_bundle_saves_results_beside_output_and_exits_3(
+    execution, monkeypatch, tmp_path, capsys, failure
+):
+    arguments = ["--output", str(execution.output), "--quiet"]
+    if failure == "unportable_scene":
+        scene = tmp_path / "room.xml"
+        scene.write_bytes(b'<scene version="2.1.0"/>')
+        arguments += ["--scene", str(scene)]
+
+        def unportable(_payload):
+            raise scene_cli.SceneExportError("asset outside the scene folder")
+
+        monkeypatch.setattr(scene_cli, "validate_scene_export", unportable)
+        expected_error = "asset outside the scene folder"
+    else:
+
+        def raced(*_args, **_kwargs):
+            raise FileExistsError(f"output already exists: {execution.output}")
+
+        monkeypatch.setattr(scene_cli, "_write_output", raced)
+        expected_error = "output already exists"
+
+    assert scene_cli.main(arguments) == 3
+    assert not execution.output.exists()
+    if failure == "unportable_scene":
+        assert execution.exported == {}
+    checkpoint = execution.output.with_suffix(".results.npz")
+    with np.load(checkpoint, allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["hybrid_po_adc"], np.zeros((1, 1, 1, 1)))
+        assert expected_error in data["bundle_export_error"].item()
+    assert not list(tmp_path.glob(".hermes-results-*"))
+    assert f"Saved results checkpoint to {checkpoint}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("export_fails", [False, True])
+def test_bundle_and_checkpoint_publication_work_without_hard_links(
+    execution, monkeypatch, capsys, export_fails
+):
+    from bundle_prepare import paths
+
+    def unsupported(*_args):
+        raise OSError(errno.ENOTSUP, "hard links are unavailable")
+
+    monkeypatch.setattr(paths.os, "link", unsupported)
+    if export_fails:
+
+        def fail(*_args, **_kwargs):
+            raise OSError("bundle export failed")
+
+        monkeypatch.setattr(scene_cli, "_human_room_export", fail)
+    previous_umask = os.umask(0o027)
+    try:
+        code = scene_cli.main(["--output", str(execution.output), "--quiet"])
+    finally:
+        os.umask(previous_umask)
+    artifact = execution.output.with_suffix(".results.npz") if export_fails else execution.output
+    if export_fails:
+        assert code == 3
+        with np.load(artifact, allow_pickle=False) as data:
+            assert "hybrid_po_adc" in data
+        assert str(artifact) in capsys.readouterr().err
+    else:
+        assert code == 0
+        assert artifact.read_bytes() == b"bundle"
+    if os.name == "posix":
+        assert stat.S_IMODE(artifact.stat().st_mode) == 0o640
+    assert not list(execution.output.parent.glob(".hermes-results-*.npz"))
+
+
+def test_export_preflight_reports_unreadable_asset_and_keeps_results(
+    execution, monkeypatch, tmp_path, capsys
+):
+    xml = tmp_path / "room.xml"
+    xml.write_text(
+        '<scene><shape type="obj"><string name="filename" value="floor.obj"/></shape></scene>'
+    )
+    (tmp_path / "floor.obj").write_text("mtllib floor.mtl")
+    material = tmp_path / "floor.mtl"
+    material.write_text("newmtl wood")
+    original_open = Path.open
+
+    def open_asset(path, *args, **kwargs):
+        if path == material:
+            raise PermissionError("cannot read optional material")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_asset)
+    code = scene_cli.main(["--scene", str(xml), "--output", str(execution.output), "--quiet"])
+    assert code == 3
+    assert len(execution.calls) == 1
+    assert not execution.exported
+    with np.load(execution.output.with_suffix(".results.npz"), allow_pickle=False) as data:
+        assert "hybrid_po_adc" in data
+    assert "Warning: bundle export unavailable:" in capsys.readouterr().err
+
+
+def test_ctrl_c_during_checkpoint_write_keeps_completed_adc(execution, monkeypatch, capsys):
+    def fail(*_args, **_kwargs):
+        raise OSError("bundle filesystem error")
+
+    monkeypatch.setattr(scene_cli, "_human_room_export", fail)
+    handler = signal.getsignal(signal.SIGINT)
+    original = scene_cli._write_results_checkpoint
+
+    def interrupted_checkpoint(path, *args):
+        assert signal.getsignal(signal.SIGINT) is not handler
+        signal.raise_signal(signal.SIGINT)
+        original(path, *args)
+
+    monkeypatch.setattr(scene_cli, "_write_results_checkpoint", interrupted_checkpoint)
+    assert scene_cli.main(["--output", str(execution.output), "--quiet"]) == 130
+    assert signal.getsignal(signal.SIGINT) is handler
+    checkpoint = execution.output.with_suffix(".results.npz")
+    with np.load(checkpoint, allow_pickle=False) as data:
+        assert "hybrid_po_adc" in data
+    assert f"Saved results checkpoint to {checkpoint}" in capsys.readouterr().err
+
+
 def test_input_and_frame_bounds_are_protected(execution):
     with pytest.raises(SystemExit):
         scene_cli.main(["--output", str(execution.motion), "--force"])
@@ -656,6 +870,85 @@ def test_input_and_frame_bounds_are_protected(execution):
     assert scene_cli.main(arguments) == 1
     assert execution.calls == []
     assert not execution.output.exists()
+
+
+@pytest.mark.parametrize(
+    "failure,code,message",
+    [
+        (RuntimeError("RT failed"), 1, "RT failed"),
+        (KeyboardInterrupt(), 130, "Simulation interrupted"),
+    ],
+)
+def test_later_solver_failure_preserves_completed_cli_products(
+    execution, monkeypatch, tmp_path, capsys, failure, code, message
+):
+    original = scene_cli.run_human_room_experiment
+
+    @wraps(original)
+    def run(**kwargs):
+        if kwargs["solver"] == "rt":
+            raise failure
+        return original(**kwargs)
+
+    monkeypatch.setattr(scene_cli, "run_human_room_experiment", run)
+    args = ["--solvers", "po", "rt", "--output", str(execution.output), "--quiet"]
+    assert scene_cli.main(args) == code
+    assert not execution.output.exists()
+    assert not execution.exported
+    assert not list(tmp_path.glob(".hermes-results-*.npz"))
+    checkpoint = execution.output.with_suffix(".results.npz")
+    with np.load(checkpoint, allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["po_adc"], np.zeros((1, 1, 1, 1)))
+        assert "rt_adc" not in data
+        assert message in data["bundle_export_error"].item()
+    assert str(checkpoint) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "xml,message",
+    [
+        ("<scene>", "well-formed UTF-8"),
+        (
+            '<scene><shape type="obj"><string name="filename" '
+            'value="wall.obj"/></shape></scene>',
+            "Referenced scene asset was not found: wall.obj",
+        ),
+    ],
+)
+def test_dry_run_rejects_invalid_scene_zip(tmp_path, capsys, xml, message):
+    path = tmp_path / "room.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("bedroom/scene.xml", xml)
+
+    with pytest.raises(SystemExit) as error:
+        scene_cli.main(["--scene", str(path), "--dry-run"])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("issue", ["unsupported ZIP compression", "encrypted"])
+def test_dry_run_reports_unsupported_zip_without_traceback(tmp_path, capsys, issue):
+    out = BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("scene.xml", "<scene/>")
+    raw = bytearray(out.getvalue())
+    local = raw.index(b"PK\x03\x04")
+    central = raw.index(b"PK\x01\x02")
+    if issue == "encrypted":
+        struct.pack_into("<H", raw, local + 6, 1)
+        struct.pack_into("<H", raw, central + 8, 1)
+    else:
+        struct.pack_into("<H", raw, local + 8, 9)
+        struct.pack_into("<H", raw, central + 10, 9)
+    path = tmp_path / "unsupported.zip"
+    path.write_bytes(raw)
+    with pytest.raises(SystemExit) as exc:
+        scene_cli.main(["--scene", str(path), "--dry-run"])
+    assert exc.value.code == 2
+    diagnostic = capsys.readouterr().err
+    assert issue in diagnostic
+    assert "Traceback" not in diagnostic
 
 
 @pytest.mark.parametrize("custom_scene", [False, True])
