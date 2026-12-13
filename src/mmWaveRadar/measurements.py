@@ -15,6 +15,7 @@ import numpy as np
 
 from bundle_prepare.archives import extract_bundle_zip, ZipExtractionLimits
 from bundle_prepare.contract import Bundle, load_adc, load_bundle_descriptor
+from bundle_prepare.adc import ADCArtifact
 from bundle_prepare.integrity import check_and_load_bundle
 from bundle_prepare.paths import safe_bundle_destination, safe_bundle_file
 from bundle_prepare.safe_npz import (
@@ -27,7 +28,7 @@ from validation.metrics import background_subtract_adc, normalized_correlation
 
 from .dsp import framewise_range_doppler_map, range_fft, remove_slow_time_mean
 
-HERMES_BUNDLE_SCHEMA_VERSION = 2
+HERMES_BUNDLE_SCHEMA_VERSION = 3
 _MAX_BUNDLE_ZIP_MEMBERS = 4_096
 _MAX_BUNDLE_ZIP_MEMBER_BYTES = 2 * 1024**3
 _MAX_BUNDLE_ZIP_TOTAL_BYTES = 4 * 1024**3
@@ -273,6 +274,27 @@ class HermesBundle:
         )
 
 
+def load_adc_npz(path: str | Path, *, limits: NpzLimits = DEFAULT_NPZ_LIMITS) -> ADCArtifact:
+    """Read self-contained ADC samples, timing, waveform and channel metadata."""
+    from bundle_prepare.adc import load_adc_npz as read
+
+    return read(path, limits=limits)
+
+
+def adc_npz_to_mat(
+    source: str | Path,
+    output: str | Path | None = None,
+    *,
+    format: str = "auto",
+    force: bool = False,
+    limits: NpzLimits = DEFAULT_NPZ_LIMITS,
+) -> Path:
+    """Export a standalone ADC NPZ as MATLAB arrays and a metadata struct."""
+    from bundle_prepare.matlab import adc_npz_to_mat as convert
+
+    return convert(source, output, format=format, force=force, limits=limits)
+
+
 def load_bundle(
     path: str | Path,
     *,
@@ -505,6 +527,7 @@ def _comparison_metrics(
 
 
 __all__ = [
+    "ADCArtifact",
     "ADCComparison",
     "ComparisonMetrics",
     "BundleResourceLimits",
@@ -514,6 +537,8 @@ __all__ = [
     "RadarProducts",
     "bundle_fingerprint",
     "compute_radar_products",
+    "load_adc_npz",
+    "adc_npz_to_mat",
     "load_bundle",
     "load_simulated_adc",
 ]

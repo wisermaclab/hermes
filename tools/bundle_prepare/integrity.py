@@ -22,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 from mmWaveRadar.targets import MeshSequence
 
 from .paths import portable_relative_path, safe_bundle_file
+from .scene_assets import count_obj_geometry
 from .contract import (
     Bundle,
     load_bundle_descriptor,
@@ -53,7 +54,6 @@ _MAX_CAMERA_PIXELS = 25_000_000
 _MAX_CAMERA_DECODED_BYTES = 100 * 1024**2
 _MAX_SCENE_XML_BYTES = 2 * 1024**2
 _MAX_ENVIRONMENT_OBJ_BYTES = 64 * 1024**2
-_MAX_OBJ_LINE_BYTES = 4 * 1024**2
 _MAX_OBJ_VERTICES = 2_000_000
 _MAX_OBJ_TRIANGLES = 4_000_000
 ENVIRONMENT_PATH_KEYS = (
@@ -195,6 +195,9 @@ def check_and_load_bundle(root: str | Path) -> tuple[Bundle, dict[str, Any]]:
         else {"present": False}
     )
     environment_report = _validate_environment(root, bundle.environment)
+    scene_metadata_report = _validate_environment(
+        root, bundle.scene_metadata, label="scene.metadata"
+    )
     camera_report = _validate_benchmark_camera_images(root)
     sidecar_reports = {
         name: _validate_optional_json_object(root / name)
@@ -247,7 +250,7 @@ def check_and_load_bundle(root: str | Path) -> tuple[Bundle, dict[str, Any]]:
         "amass_sequence": amass_report,
         "static_target": target_report,
         "target_obj": target_obj_report,
-        "scene": scene_report,
+        "scene": {**scene_report, "metadata": scene_metadata_report},
         "bundled_simulations": {
             solver: {
                 "path": path.name,
@@ -540,25 +543,13 @@ def _preflight_obj_file(path: Path) -> dict[str, Any]:
     size = path.stat().st_size
     if size > _MAX_ENVIRONMENT_OBJ_BYTES:
         raise ValueError(f"Bundle OBJ is too large: {path}")
-    vertices = 0
-    triangles = 0
     with path.open("rb") as handle:
-        for line_number, raw_line in enumerate(handle, start=1):
-            if len(raw_line) > _MAX_OBJ_LINE_BYTES:
-                raise ValueError(f"Bundle OBJ line {line_number} exceeds the line-size limit")
-            parts = raw_line.strip().split()
-            if not parts or parts[0].startswith(b"#"):
-                continue
-            if parts[0] == b"v":
-                vertices += 1
-                if vertices > _MAX_OBJ_VERTICES:
-                    raise ValueError("Bundle OBJ exceeds the vertex limit")
-            elif parts[0] == b"f":
-                if len(parts) < 4:
-                    raise ValueError(f"Invalid bundle OBJ face at line {line_number}")
-                triangles += len(parts) - 3
-                if triangles > _MAX_OBJ_TRIANGLES:
-                    raise ValueError("Bundle OBJ exceeds the triangle limit")
+        vertices, triangles = count_obj_geometry(
+            handle,
+            label="Bundle OBJ",
+            max_vertices=_MAX_OBJ_VERTICES,
+            max_triangles=_MAX_OBJ_TRIANGLES,
+        )
     if size and vertices < 3:
         raise ValueError(f"Bundle OBJ contains too few vertices: {path}")
     if size and triangles < 1:
@@ -576,13 +567,15 @@ def _preflight_obj_file(path: Path) -> dict[str, Any]:
 def _validate_environment(
     root: Path,
     environment: Mapping[str, Any] | None,
+    *,
+    label: str = "environment.json",
 ) -> dict[str, Any]:
     if environment is None:
         return {"present": False, "referenced_assets": {}}
     references = _environment_references(environment)
     checked: dict[str, str] = {}
     for key, value in references.items():
-        asset = _portable_bundle_path(root, value, label=f"environment.json {key}")
+        asset = _portable_bundle_path(root, value, label=f"{label} {key}")
         suffix = asset.suffix.lower()
         if key == "environment_mesh_sequence" or suffix == ".npz":
             # This validates optional static environment geometry only. Body
@@ -762,11 +755,13 @@ def collect_bundle_errors(root: str | Path, *, _completed_reports=None) -> list[
             invalid.add(name)
             issues.append(_issue_from_exception(exc, file=name, code="file.invalid"))
     if not invalid.intersection(CORE_REQUIRED_FILES):
-        from .contract import BundleSensorConfig, load_adc, validate_required_features
+        from .contract import BundleSensorConfig, load_adc, load_frames, validate_required_features
+        from .adc import load_adc_npz, validate_bundle_adc
 
         try:
             descriptor = load_bundle_descriptor(root)
             sensor = BundleSensorConfig.from_json(root / "sensor.json")
+            frames = load_frames(root / "frames.json")
             validate_required_features(descriptor, sensor)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             issues.append(_issue_from_exception(exc))
@@ -779,15 +774,21 @@ def collect_bundle_errors(root: str | Path, *, _completed_reports=None) -> list[
             ("sensor.json", lambda: sensor.to_sensor()),
             ("benchmark_metadata.json", lambda: _validate_benchmark_camera_images(root)),
         ]
+
+        def check_adc(value, origin, artifact):
+            path = resource(value, "ADC artifact")
+            if descriptor["schema_version"] == 3:
+                embedded = load_adc_npz(path)
+                validate_bundle_adc(embedded, sensor=sensor, frames=frames, declaration=artifact)
+            else:
+                load_adc(path, allowed_ndim=(3, 4) if origin == "background" else (4,))
+
         for name, artifact in descriptor["adcs"].items():
             value, origin = artifact["path"], artifact["origin"]
             checks.append(
                 (
                     value,
-                    lambda v=value, o=origin: load_adc(
-                        resource(v, "ADC artifact"),
-                        allowed_ndim=(3, 4) if o == "background" else (4,),
-                    ),
+                    lambda v=value, o=origin, a=artifact: check_adc(v, o, a),
                 )
             )
         motion = descriptor.get("motion") or {}
@@ -817,6 +818,14 @@ def collect_bundle_errors(root: str | Path, *, _completed_reports=None) -> list[
         if scene:
             checks.append(
                 (scene, lambda: _validate_scene_xml(root, resource(scene, "scene.file")))
+            )
+        scene_metadata = (descriptor.get("scene") or {}).get("metadata")
+        if scene_metadata is not None:
+            checks.append(
+                (
+                    "bundle.json",
+                    lambda: _validate_environment(root, scene_metadata, label="scene.metadata"),
+                )
             )
         environment = descriptor.get("environment") or (
             "environment.json" if (root / "environment.json").exists() else None

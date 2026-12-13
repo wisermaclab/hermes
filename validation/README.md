@@ -1,101 +1,68 @@
 # Validation
 
-`validation/` contains the real-radar validation harness. It loads a standard
-clip bundle, derives DSP maps from measured ADC, optionally runs simulator
-solvers for the same clip, and writes comparable metrics, maps, and plots.
+The validation harness compares simulation with real radar captures. It loads
+a bundle, builds DSP maps from the measured ADC, optionally simulates the same
+clip, and writes metrics, maps and plots. Use it to answer:
 
-Use this directory when the question is:
+- Does simulated ADC match a captured clip?
+- Do range-time and range-Doppler maps line up with the measurement?
+- Which solver (PO, RT or Hybrid PO) fits a given clip best?
 
-- Does simulated ADC match a captured radar clip?
-- Do range-time or range-Doppler maps align with the measured data?
-- Does the PO, RT, or Hybrid PO solver perform better for a specific clip?
+Related tools:
 
-Use `benchmarks/` for synthetic runtime and behavior benchmarks. For configurable
-numerical/measurement sweeps and M4 Pro versus RTX 5090 timing, see the
-[6843AOP configuration study](../benchmarks/configuration_tradeoffs/README.md).
-It uses this runner and the existing simulation entry points. Run
-`mmwave-validation-benchmark study --config configs/benchmark_6843aop.json --plan`
-from the repository root, or use `tools/run_benchmark_study.py` without installing.
+- **Synthetic benchmarks** live in `benchmarks/`. The
+  [6843AOP configuration study](../benchmarks/configuration_tradeoffs/README.md)
+  sweeps settings and compares M4 Pro and RTX 5090 timing; plan it with
+  `mmwave-validation-benchmark study --config configs/benchmark_6843aop.json --plan`
+  (or `tools/run_benchmark_study.py` without installing).
+- **Bundle building and checking** live in `tools/bundle_prepare/`. Validation
+  runs the full `mmwave-check-bundle` check first.
+- **Code layout:** see [code organization](../docs/code_organization.md) for
+  the channel-selection, simulation/TDM, caching and DSP modules.
 
-Bundle construction, loading, and structural integrity are owned separately by
-`tools/bundle_prepare/`. The validation CLI runs the same complete integrity
-check as `mmwave-check-bundle` before scientific validation; the standalone
-command remains useful for checking a bundle without running metrics.
+## Bundles
 
-The runner delegates channel selection, simulation/TDM, caching and DSP products
-to focused modules. See [code organization](../docs/code_organization.md) for
-their import paths and compatibility aliases.
+Validation reads only bundles, never the source dataset or its converter, so
+any dataset written as a bundle can be validated without changing the runner.
+The format is defined in the [bundle specification](BUNDLE_SPEC.md), with JSON
+Schemas in [`schema/`](schema/).
 
-## Universal Bundle Contract
-
-The bundle layout is the boundary between dataset preparation and validation.
-The validation package consumes the required JSON/NPZ files without importing
-the source dataset, its reader, or its conversion pipeline. Consequently, it
-can validate any dataset that is expressed through this contract; dataset
-names are provenance metadata, not dispatch keys. New datasets do not require
-changes to the validation runner.
-
-The normative, versioned public contract is
-[HERMES Bundle contract](BUNDLE_SPEC.md). It defines one `hermes` profile for measured
-and simulated ADC artifacts, parameterized or evaluated motion, target
-geometry, scene metadata, manifests, and diagnostics. Machine-readable JSON
-Schemas for the bundle sidecars live under [`validation/schema/`](schema/).
-
-Raw datasets and unreviewed conversion pipelines can remain external. Check
-every produced bundle at the boundary:
-
-```bash
-mmwave-check-bundle /path/to/prepared_bundle
-```
+- Build one with `mmwave-prepare-bundle --config prepare.json`; the
+  [bring-your-own guide](../tools/bundle_prepare/BRING_YOUR_OWN.md) has a
+  redistributable static-target example and the measured conformance milestone.
+- Check one with `mmwave-check-bundle PATH --all-errors --json`. Add
+  `--diagnose OUTPUT_DIR` for warning-only capture plots.
+- `--clip` accepts a bundle directory or ZIP.
+- Static targets and evaluated motion need no SMPL model. Parameterized human
+  motion needs a separately licensed model to evaluate meshes.
+- Each ADC `.npz` is self-contained: read it with
+  `mmWaveRadar.measurements.load_adc_npz()` or convert it with
+  `mmwave-adc-to-mat radar_adc.npz radar_adc.mat`, without the rest of the bundle.
 
 ### Reference adapters and fixtures
 
-HERMES provides reviewed adapters for RT-Pose and mmRadPose because they are
-public mmWave pose datasets used in this project's validation work. They also
-exercise meaningfully different contracts: RT-Pose uses a cascade radar with a
-large TX-major virtual array and synchronized cameras, while mmRadPose uses a
-12-channel AOP layout without camera imagery. These adapters demonstrate how to
-translate source-specific timing, coordinates, and channel order into the
-common bundle. They are not an exhaustive support list.
+HERMES ships adapters for two public mmWave pose datasets, chosen because their
+layouts differ. They show how to map source timing, coordinates and channel
+order into a bundle; they are not a list of supported datasets.
 
-Both adapters consume a separately generated, pickle-free AMASS-like base-SMPL
-archive. [SparseSMPLFit](https://github.com/wisermaclab/SparseSMPLFit) can
-optionally produce a compatible archive but is not bundled with or invoked by
-HERMES. Dataset-specific mapping remains inside the adapter; the validation
-package sees only the completed bundle. The RT-Pose adapter also reads the
-selected measured cascade frame automatically, so ADC
-input paths or decoder commands are not part of its public CLI. The same call
-also reuses supplied geometry or reconstructs and fits it from synchronized
-LiDAR/stereo inputs; each completed bundle contains its own scene assets.
-The mmRadPose adapter similarly discovers its parsed radar cube and alignment
-and can reuse geometry or fit a laser cloud registered to the radar frame. Its
-environment path has no stereo/camera input; absent laser or fitted geometry,
-it writes an explicit empty environment.
+- **RT-Pose:** cascade radar, large TX-major virtual array, synchronized
+  cameras. The adapter reads the measured cascade frame itself and reuses, or
+  reconstructs and fits, the room geometry from LiDAR and stereo data.
+- **mmRadPose:** 12-channel AOP radar, no camera images. The adapter finds the
+  parsed radar cube and alignment, and reuses fitted geometry or fits a laser
+  cloud registered to the radar. Without laser or fitted geometry it writes an
+  explicit empty environment.
 
-The source checkout also contains two deliberately limited, runnable bundles
-under `data/validation_bundles/`. Each has one measured ADC frame and a
-three-sample neutralized `amass_sequence.npz` window covering the acquisition
-interval. The archives use neutral gender and zero betas and do not include
-model files, so mesh-generating validation needs a separately licensed neutral
-SMPL model. The RT-Pose example includes synchronized
-stereo setup images with opaque face masks; the mmRadPose source has no
-camera image. See each fixture's `NOTICE.md` before redistribution.
+Both read a separately generated, pickle-free AMASS-like base-SMPL archive.
+[SparseSMPLFit](https://github.com/wisermaclab/SparseSMPLFit) can produce one,
+but HERMES neither bundles nor calls it.
 
-## Bundle resources
-
-Follow the normative [bundle specification](BUNDLE_SPEC.md) for the descriptor,
-sensor, ADC axes, scene assets, timing, coordinate/phase conventions, and
-optional static or moving targets. Motion is optional: static targets and
-evaluated motion do not require SMPL. Parameterized human motion requires a
-separately licensed model when meshes are evaluated.
-
-Use `mmwave-prepare-bundle --config prepare.json` to package normalized inputs.
-The [measurement tutorial](../tools/bundle_prepare/BRING_YOUR_OWN.md) includes
-an installed, redistributable synthetic static-target example and the measured
-conformance milestone. Check directories or ZIPs with
-`mmwave-check-bundle PATH --all-errors --json`; add `--diagnose OUTPUT_DIR`
-for warning-only capture plots. The validation CLI's `--clip` argument accepts
-either a bundle directory or a ZIP file.
+`data/validation_bundles/` holds two small runnable fixtures, each with one
+measured ADC frame and a three-sample neutralized motion window (neutral
+gender, zero betas, no model files). Evaluating meshes from them needs a
+separately licensed neutral SMPL model. The RT-Pose fixture includes stereo
+setup images with opaque face masks. Read each fixture's `NOTICE.md` before
+redistributing it.
 
 ## Run Validation
 

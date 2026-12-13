@@ -134,8 +134,13 @@ class POConfig:
     are checked near centroid visibility boundaries and grazing incidence.
     Disable it to check every configured sample on every face; adaptive checks
     can miss partial occlusion within faces not flagged by those criteria.
+
+    Wideband surface integration evaluates the response across the sampled
+    chirp by default. Set ``po_wideband_integration=False`` to integrate at
+    the carrier while retaining FMCW path-delay synthesis.
     """
 
+    po_wideband_integration: bool = field(default=True, kw_only=True)
     po_refresh_frames: int = 1
     po_visibility_refresh_frames: int = 1
     po_visibility_fade_frames: int = 0
@@ -174,6 +179,9 @@ class POConfig:
     )
 
     def __post_init__(self):
+        if not isinstance(self.po_wideband_integration, (bool, np.bool_)):
+            raise ValueError("po_wideband_integration must be boolean")
+        object.__setattr__(self, "po_wideband_integration", bool(self.po_wideband_integration))
         for name in (
             "po_refresh_frames",
             "po_visibility_refresh_frames",

@@ -1,7 +1,7 @@
 # Versioning, compatibility and citation
 
 HERMES uses package versions independently of bundle and experiment-manifest
-schema versions. The current package is 0.2.0.
+schema versions. The current package is 0.3.0.
 
 During 0.x development, patch releases preserve the documented Python API;
 minor releases may introduce announced breaking changes. Changes and migrations
@@ -19,6 +19,12 @@ inspection/playback. If missing metadata makes re-simulation ambiguous, readers
 explain why it is disabled instead of silently assigning new semantics. Writers
 must produce complete, unambiguous current conventions. New optional provenance
 fields do not change the meaning of existing fields.
+
+Current writers emit bundle schema v3 and standalone ADC metadata schema v1.
+V3 merges environment sidecars into scene metadata and motion placement, and
+requires complete acquisition snapshots in all ADC artifacts. V1/v2 reading
+retains its previous semantics. The NPZ-to-MAT converter consumes the standalone
+ADC contract and preserves data/coordinate arrays across the format conversion.
 
 ## Citation and release archive
 

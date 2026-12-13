@@ -486,8 +486,9 @@ def compute_env_human_coupling_channels(
     ``po_config`` selects the same surface integration and refinement limits
     as direct human PO. Temporary subface fields are summed coherently onto
     the original faces in each reflector's image geometry. A compact frequency
-    response retains subface delays across the ADC bandwidth when ``radar`` or
-    ``max_frequency_offset_hz`` is supplied. Omitting the
+    response retains subface delays across the ADC bandwidth when ``radar``
+    is supplied and wideband integration is enabled, or when
+    ``max_frequency_offset_hz`` is explicit. Omitting the
     configuration retains the low-level face-centroid behavior.
 
     Supply a sequence-local ``incremental_state`` to reuse surface integrals
@@ -725,7 +726,11 @@ class _CouplingChannelRun:
         self.runtime_profile_s["coupling_setup"] = time.perf_counter() - self.setup_t0
         self.runtime_profile_counts["coupling_setup"] = 1
 
-        if self.max_frequency_offset_hz is None and self.radar is not None:
+        if (
+            self.max_frequency_offset_hz is None
+            and self.radar is not None
+            and self.po_config.po_wideband_integration
+        ):
             self.max_frequency_offset_hz = (
                 self.radar.fmcw.slope
                 * (self.radar.fmcw.num_adc_samples - 1)

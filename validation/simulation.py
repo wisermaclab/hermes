@@ -582,12 +582,12 @@ def simulation_mesh_sequence(clip: BenchmarkClip, config: _configuration.Benchma
         raise ValueError(
             "Simulation requires motion.parameters, motion.evaluated_mesh or target geometry"
         )
-    environment = clip.environment or {}
-    if clip.motion_path is not None and "human_position_m" in environment:
+    placement = clip.motion_placement
+    if clip.motion_path is not None and placement is not None:
         motion = PlacedBundleMotionSequence(
             motion,
-            position=environment["human_position_m"],
-            yaw_deg=environment.get("human_yaw_deg", 0.0),
+            position=placement["position_m"],
+            yaw_deg=placement.get("yaw_deg", 0.0),
         )
     validate_motion_acquisition_coverage(clip, motion)
     return motion

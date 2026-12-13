@@ -7,12 +7,19 @@ from __future__ import annotations
 
 import argparse
 import inspect
+from itertools import count
 import json
 import math
-import os
+import secrets
+import signal
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import current_thread, main_thread
+
+import numpy as np
+
+from bundle_prepare.paths import publish
 
 from ..experiments import (
     PREPARED_ROOM_PRESETS,
@@ -37,8 +44,10 @@ from ..naming import (
     validate_solver,
 )
 from ..radar import FMCWConfig, get_ti_board_spec
+from ..scene_io import SceneExportError, scene_zip_radar_placement
 from ..simulation.physical_optics import default_phase_span_scale_rad
 from .app import (
+    validate_scene_export,
     _PO_INTEGRATION_MODES,
     _RADAR_ACTIVE_ANTENNA_DEFAULTS,
     _SOLVER_SETTINGS_DEFAULTS,
@@ -48,6 +57,8 @@ from .app import (
     _human_room_export,
     _human_room_running_status,
 )
+
+_BUNDLE_EXPORT_FAILED = 3
 
 # CLI units match the GUI; JSON configuration keys use the experiment API's SI units.
 _NUMERIC_OPTIONS = (
@@ -234,6 +245,7 @@ _CHOICES = {
 }
 _INPUT_PATH_KEYS = ("human_motion", "smpl_model_dir", "scene_xml")
 _PATH_KEYS = (*_INPUT_PATH_KEYS, "output")
+_BOARD_DEFAULT_KEYS = ("carrier_frequency_hz", "selected_tx_indices", "selected_rx_indices")
 _RUN_CONTROL_KEYS = {"schema_version", "solvers", "output", "quiet", "force"}
 _NON_CONFIG_ARGUMENTS = {
     "human_motion",
@@ -324,7 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run the GUI's Dynamic Scenes workflow without a browser.",
         argument_default=argparse.SUPPRESS,
         epilog=(
-            "Precedence: GUI factory defaults < --config JSON < command-line flags. "
+            "Precedence: defaults < scene ZIP radar metadata < --config JSON < CLI flags. "
             "Use --dry-run to see all resolved defaults in SI units. A frame is one "
             "radar frame; motion is placed by time in seconds after its first pose. "
             "Antenna indices are zero-based everywhere in HERMES (TI's TX1 is 0)."
@@ -352,8 +364,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--scene",
         dest="scene_xml",
         type=Path,
-        metavar="XML",
-        help="environment XML overriding the tutorial bedroom",
+        metavar="XML_OR_ZIP",
+        help="environment XML (with adjacent assets) or scene ZIP overriding the prepared scene",
     )
     parser.add_argument("--room-preset", dest="room_preset", choices=PREPARED_ROOM_PRESETS)
     parser.add_argument(
@@ -372,12 +384,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="initial mesh bounding-box center [m]: +X forward, +Y left, +Z up",
     )
     parser.add_argument(
+        "--radar-position",
+        dest="radar_position_m",
+        nargs=3,
+        type=float,
+        metavar=("X", "Y", "Z"),
+        help="radar phase center in room coordinates [m]; overrides scene ZIP metadata",
+    )
+    parser.add_argument(
         "--radar-orientation",
         dest="radar_orientation_deg",
         nargs=3,
         type=float,
         metavar=("YAW", "PITCH", "ROLL"),
-        help="radar orientation [deg]; phase center remains (0,0,0)",
+        help="radar orientation [deg]; overrides scene ZIP metadata",
     )
     parser.add_argument(
         "--start-s",
@@ -469,6 +489,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep RT paths that touch the human once, or any number of times",
     )
     parser.add_argument(
+        "--po-wideband-integration",
+        action=argparse.BooleanOptionalAction,
+        help="Integrate PO across the chirp rather than at the carrier (default: off)",
+    )
+    parser.add_argument(
         "--po-adaptive-visibility-sampling",
         action=argparse.BooleanOptionalAction,
         help="Sample extra visibility points near edges and grazing faces",
@@ -535,13 +560,14 @@ def _path(value, base: Path) -> str | None:
     return str((base / path).resolve())
 
 
-def resolve_config(args: argparse.Namespace) -> dict:
+def resolve_config(args: argparse.Namespace, *, default_config_path: Path | None = None) -> dict:
     """Merge a strict, versioned JSON configuration and unit-converted CLI values."""
 
     cli = vars(args)
     supplied = {}
-    if "config" in cli:
-        path = cli["config"].expanduser().resolve()
+    path = cli.get("config", default_config_path)
+    if path is not None:
+        path = path.expanduser().resolve()
         if path.stat().st_size > 1024**2:
             raise ValueError("configuration exceeds the 1 MiB limit")
         supplied = json.loads(path.read_text(encoding="utf-8"))
@@ -556,6 +582,13 @@ def resolve_config(args: argparse.Namespace) -> dict:
     unknown = set(supplied) - set(config)
     if unknown:
         raise ValueError("unknown configuration keys: " + ", ".join(sorted(unknown)))
+    if (
+        "config" not in cli
+        and "board_model" in supplied
+        and config["board_model"] != supplied["board_model"]
+    ):
+        for key in _BOARD_DEFAULT_KEYS:
+            supplied.pop(key, None)
     config.update(supplied)
     overrides = {key: value for key, value in cli.items() if key in config}
     for _flag, key, _kind, scale, _help in _NUMERIC_OPTIONS:
@@ -572,12 +605,47 @@ def resolve_config(args: argparse.Namespace) -> dict:
         config["num_frames"] = None
     if config["if_bandwidth_hz"] == 0 and not isinstance(config["if_bandwidth_hz"], bool):
         config["if_bandwidth_hz"] = None
-    explicit = {**supplied, **overrides}
+    file_overrides = supplied if "config" in cli else {}
+    explicit = {**file_overrides, **overrides}
+    archive_radar = {}
+    args._scene_source = None
+    if config["scene_xml"] is not None and Path(config["scene_xml"]).is_file():
+        scene_path = Path(config["scene_xml"])
+        if scene_path.suffix.casefold() == ".zip":
+            radar = scene_zip_radar_placement(scene_path)
+            if radar is not None:
+                archive_radar = {
+                    "board_model": radar.board_model,
+                    "radar_position_m": list(radar.position_m),
+                    "radar_orientation_deg": list(radar.orientation_deg),
+                }
+                if "board_model" not in explicit and config["board_model"] != radar.board_model:
+                    board_defaults = default_config(radar.board_model)
+                    for key in _BOARD_DEFAULT_KEYS:
+                        if key not in explicit:
+                            config[key] = board_defaults[key]
+                config.update(
+                    {key: value for key, value in archive_radar.items() if key not in explicit}
+                )
+        else:
+            args._scene_source, _ = load_scene_xml(scene_path)
     if "po_integration_mode" in explicit and "po_quadrature_phase_span_scale_rad" not in explicit:
         config["po_quadrature_phase_span_scale_rad"] = default_phase_span_scale_rad(
             config["po_integration_mode"]
         )
     _validate_config(config)
+    overridden_radar = [
+        key
+        for key, archived in archive_radar.items()
+        if key in file_overrides and key not in overrides and config[key] != archived
+    ]
+    if overridden_radar:
+        print(
+            "Warning: Config overrides the scene ZIP radar settings for "
+            + ", ".join(overridden_radar)
+            + ". Remove those JSON keys to use the ZIP settings.",
+            file=sys.stderr,
+        )
     return config
 
 
@@ -589,7 +657,13 @@ def _validate_config(config: dict) -> None:
     for key, choices in _CHOICES.items():
         if config[key] not in choices:
             raise ValueError(f"{key} must be one of {', '.join(choices)}")
-    for key in ("po_adaptive_visibility_sampling", "hybrid_coupling", "quiet", "force"):
+    for key in (
+        "po_adaptive_visibility_sampling",
+        "po_wideband_integration",
+        "hybrid_coupling",
+        "quiet",
+        "force",
+    ):
         if type(config[key]) is not bool:
             raise ValueError(f"{key} must be a boolean")
     if not isinstance(config["output"], str) or not config["output"]:
@@ -615,7 +689,7 @@ def _validate_config(config: dict) -> None:
         raise ValueError("cosine_3db_beamwidth_deg must be in (0, 180)")
     if config["po_visibility_samples_per_face"] < 1:
         raise ValueError("po_visibility_samples_per_face must be positive")
-    for key in ("human_position_m", "radar_orientation_deg"):
+    for key in ("human_position_m", "radar_position_m", "radar_orientation_deg"):
         value = config[key]
         if (
             not isinstance(value, (list, tuple))
@@ -767,10 +841,123 @@ def _write_output(path: Path, payload: bytes, *, force: bool) -> None:
     with TemporaryDirectory(prefix=".hermes-scene-", dir=path.parent) as directory:
         temporary = Path(directory) / "output"
         temporary.write_bytes(payload)
-        if force:
-            temporary.replace(path)
+        publish(temporary, path, force=force)
+
+
+def _write_results_checkpoint(path, results, config, export_error):
+    """Preserve completed simulation products after a bundle export failure."""
+    arrays = {
+        "config_json": np.asarray(json.dumps(config, allow_nan=False)),
+        "bundle_export_error": np.asarray(export_error),
+    }
+    for solver, result in results.items():
+        arrays[f"{solver}_adc"] = np.asarray(result.adc)
+        for name in (
+            "adc_times_s",
+            "radar_position_m",
+            "radar_orientation_rad",
+            "ranges_m",
+            "range_time_power",
+            "range_time_ranges_m",
+            "range_doppler_power",
+            "range_doppler_ranges_m",
+            "velocities_mps",
+        ):
+            values = getattr(result, name, None)
+            if values is not None:
+                arrays[f"{solver}_{name}"] = np.asarray(values)
+        for group in ("components", "range_profiles", "channel_range_profiles"):
+            for name, values in (getattr(result, group, None) or {}).items():
+                arrays[f"{solver}_{group}_{name}"] = np.asarray(values)
+        try:
+            manifest = json.dumps(result.manifest.to_dict(), allow_nan=False)
+        except Exception as exc:
+            # A bad manifest can be the reason bundle creation failed. The ADC
+            # and other computed products are still useful without that metadata.
+            arrays[f"{solver}_manifest_error"] = np.asarray(f"{type(exc).__name__}: {exc}")
         else:
-            os.link(temporary, path)
+            arrays[f"{solver}_manifest_json"] = np.asarray(manifest)
+    np.savez_compressed(path, **arrays)
+
+
+def _publish_checkpoint(checkpoint, bundle, *, force, config, saved_config, input_config):
+    protected = {
+        Path(path).expanduser().resolve()
+        for path in (
+            bundle,
+            saved_config,
+            input_config,
+            *(config[key] for key in _INPUT_PATH_KEYS),
+        )
+        if path is not None
+    }
+    for index in count():
+        suffix = ".results.npz" if index == 0 else f".results-{index}.npz"
+        output = bundle.with_suffix(suffix)
+        if output.resolve() in protected or output.is_dir():
+            continue
+        overwrite = force and index == 0
+        try:
+            publish(checkpoint, output, force=overwrite)
+        except FileExistsError:
+            if overwrite:
+                raise
+            continue
+        return output
+
+
+def _reserve_checkpoint(directory=None):
+    if directory is None:
+        # Keep emergency checkpoints private in the system temporary directory.
+        with NamedTemporaryFile(
+            prefix=".hermes-results-", suffix=".results.npz", delete=False
+        ) as reserved:
+            return Path(reserved.name)
+    while True:
+        checkpoint = Path(directory) / f".hermes-results-{secrets.token_hex(8)}.results.npz"
+        try:
+            # Use the same creation mode and umask as a regular bundle output.
+            checkpoint.touch(mode=0o666, exist_ok=False)
+        except FileExistsError:
+            continue
+        return checkpoint
+
+
+def _remove_checkpoint(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Warning: could not remove temporary checkpoint {path}: {exc}", file=sys.stderr)
+
+
+def _recover_results(
+    checkpoint, output, results, config, export_error, *, saved_config, input_config
+):
+    try:
+        _write_results_checkpoint(checkpoint, results, config, export_error)
+    except OSError as exc:
+        # The output directory may have filled up or lost write access during the run.
+        backup = _reserve_checkpoint()
+        try:
+            _write_results_checkpoint(backup, results, config, export_error)
+        except BaseException:
+            _remove_checkpoint(backup)
+            raise
+        return backup, f"Could not save results beside {output}: {exc}"
+
+    try:
+        published = _publish_checkpoint(
+            checkpoint,
+            output,
+            force=config["force"],
+            config=config,
+            saved_config=saved_config,
+            input_config=input_config,
+        )
+    except Exception as exc:
+        # Publication can fail even after the archive was fully written.
+        return checkpoint, f"Could not rename the results checkpoint: {exc}"
+    return published, None
 
 
 def main(
@@ -780,10 +967,9 @@ def main(
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if default_config_path is not None and not hasattr(args, "config"):
-        args.config = default_config_path
+    input_config = getattr(args, "config", default_config_path)
     try:
-        config = resolve_config(args)
+        config = resolve_config(args, default_config_path=default_config_path)
         force = config["force"]
         output = Path(config["output"]).expanduser()
         saved_config = getattr(args, "write_config", None)
@@ -795,10 +981,53 @@ def main(
             _check_output(output, force=force, config=config)
             if saved_config is not None and saved_config.resolve() == output.resolve():
                 raise ValueError("bundle and configuration outputs must be different files")
-            if hasattr(args, "config") and args.config.expanduser().resolve() == output.resolve():
+            if (
+                input_config is not None
+                and input_config.expanduser().resolve() == output.resolve()
+            ):
                 raise ValueError("the bundle output must not replace the input configuration")
     except (OSError, TypeError, ValueError, KeyError) as exc:
         parser.error(str(exc))
+    checkpoint = None
+    exit_code = 0
+    results = {}
+
+    def preserve_results(reason):
+        nonlocal checkpoint, exit_code, results
+        if checkpoint is None or not results:
+            return
+
+        def defer_interrupt(_signum, _frame):
+            # Complete the archive before honoring a second Ctrl-C.
+            nonlocal exit_code
+            exit_code = 130
+
+        previous_handler = None
+        if current_thread() is main_thread():
+            previous_handler = signal.signal(signal.SIGINT, defer_interrupt)
+        try:
+            saved_results, recovery_note = _recover_results(
+                checkpoint,
+                output,
+                results,
+                config,
+                reason,
+                saved_config=saved_config,
+                input_config=input_config,
+            )
+        except Exception as exc:
+            print(f"Could not save a results checkpoint: {exc}", file=sys.stderr)
+        else:
+            if saved_results == checkpoint:
+                checkpoint = None  # The reserved path holds the completed archive.
+            if recovery_note:
+                print(recovery_note, file=sys.stderr)
+            print(f"Saved results checkpoint to {saved_results}", file=sys.stderr)
+        finally:
+            results = {}
+            if previous_handler is not None:
+                signal.signal(signal.SIGINT, previous_handler)
+
     try:
         config_bytes = (json.dumps(config, indent=2, allow_nan=False) + "\n").encode()
         if dry_run:
@@ -808,6 +1037,24 @@ def main(
             return 0
         if config["human_motion"] is None:
             raise ValueError("no bundled motion is installed; specify --motion NPZ")
+        scene_payload = scene_filename = None
+        export_error = None
+        if config["scene_xml"] is not None:
+            scene_payload = getattr(args, "_scene_source", None)
+            if scene_payload is None:
+                scene_payload, scene_filename = load_scene_xml(config["scene_xml"])
+            else:
+                scene_filename = scene_payload.source_name
+            try:
+                validate_scene_export(scene_payload)
+            except (SceneExportError, OSError) as exc:
+                export_error = str(exc)
+                print(
+                    f"Warning: bundle export unavailable: {export_error}\n"
+                    f"Simulation results will be saved as a NumPy archive beside {output}.",
+                    file=sys.stderr,
+                    flush=True,
+                )
         loaded = load_amass_motion(config["human_motion"], smpl_model_dir=config["smpl_model_dir"])
         duration = float(loaded.sequence.times[-1]) - float(loaded.sequence.times[0])
         window_end = _window(config)[1]
@@ -820,11 +1067,13 @@ def main(
         }
         run_arguments["human_motion"] = loaded
         if config["scene_xml"] is not None:
-            payload, filename = load_scene_xml(config["scene_xml"])
-            run_arguments["scene_xml"] = payload
-            run_arguments["scene_xml_filename"] = filename
+            run_arguments["scene_xml"] = scene_payload
+            run_arguments["scene_xml_filename"] = scene_filename
         solvers = config["solvers"]
-        results = {}
+        # Reserve writable storage independent of the bundle and any older
+        # checkpoints before spending time in the solvers.
+        output.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint = _reserve_checkpoint(output.parent)
         for solver in solvers:
             last_status = None
 
@@ -845,18 +1094,39 @@ def main(
                 progress_callback=progress,
             )
         primary = results["hybrid_po"] if "hybrid_po" in results else results[solvers[0]]
-        bundle = _human_room_export(primary, solver_results=results)
-        _write_output(output, bundle.getvalue(), force=force)
+        if export_error is None:
+            try:
+                _write_output(
+                    output,
+                    _human_room_export(primary, solver_results=results).getvalue(),
+                    force=force,
+                )
+            except Exception as exc:
+                export_error = f"{type(exc).__name__}: {exc}"
+        if export_error is None:
+            print(
+                f"Saved {output} · solvers: {', '.join(solvers)} · "
+                f"ADC shape: {primary.adc.shape}"
+            )
+            results = {}
+        else:
+            exit_code = _BUNDLE_EXPORT_FAILED
+            print(f"Bundle export failed for {output}: {export_error}", file=sys.stderr)
+            preserve_results(export_error)
         if saved_config is not None:
             _write_output(saved_config, config_bytes, force=force)
-        print(f"Saved {output} · solvers: {', '.join(solvers)} · ADC shape: {primary.adc.shape}")
-        return 0
+        return exit_code
     except KeyboardInterrupt:
         print("Simulation interrupted.", file=sys.stderr)
+        preserve_results("Simulation interrupted")
         return 130
-    except (ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+    except Exception as exc:
         print(f"Simulation failed: {exc}", file=sys.stderr)
-        return 1
+        preserve_results(f"{type(exc).__name__}: {exc}")
+        return exit_code or 1
+    finally:
+        if checkpoint is not None:
+            _remove_checkpoint(checkpoint)
 
 
 if __name__ == "__main__":

@@ -33,13 +33,13 @@ def test_ambiguous_legacy_carrier_keeps_playback_but_blocks_resimulation_and_ree
     sensor = json.loads(sensor_path.read_text())
     sensor["fmcw"].pop("carrier_reference")
     sensor_path.write_text(json.dumps(sensor))
+    descriptor_path = output / "bundle.json"
+    descriptor = json.loads(descriptor_path.read_text())
+    descriptor["schema_version"] = version
     if version == 1:
-        descriptor_path = output / "bundle.json"
-        descriptor = json.loads(descriptor_path.read_text())
-        descriptor["schema_version"] = 1
         descriptor.pop("required_features", None)
         descriptor["target"].pop("material_parameters")
-        descriptor_path.write_text(json.dumps(descriptor))
+    descriptor_path.write_text(json.dumps(descriptor))
 
     with pytest.warns(RuntimeWarning, match="Carrier reference is unspecified"):
         bundle = Bundle.load(output)

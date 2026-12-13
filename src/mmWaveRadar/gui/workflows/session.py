@@ -16,6 +16,11 @@ from .contexts import SessionContext
 
 
 class SessionWorkflow(Workflow[SessionContext]):
+    def __init__(self, context):
+        super().__init__(context)
+        self._cache_owner = object()
+        self._owned_cache_key = None
+
     def session_value(self, value):
         if isinstance(value, _app.np.generic):
             return value.item()
@@ -49,13 +54,17 @@ class SessionWorkflow(Workflow[SessionContext]):
         uploads = {}
         for key, widget in self.context.result_widgets[page].items():
             if isinstance(widget, self.context.pn.widgets.FileInput):
-                payload = widget.value or b""
+                if widget is self.context.human_room_scene_upload:
+                    filename, uploaded = self.context.current_scene_upload()
+                else:
+                    filename, uploaded = widget.filename, widget.value
+                payload = uploaded or b""
                 previous = self.context.upload_identities.get(widget)
                 if previous is None or previous[0] is not payload:
                     previous = (payload, _app.hashlib.sha256(payload).hexdigest())
                     self.context.upload_identities[widget] = previous
-                values[key] = [str(widget.filename or ""), previous[1]]
-                uploads[key] = (widget.filename, widget.value)
+                values[key] = [str(filename or ""), previous[1]]
+                uploads[key] = (filename, uploaded)
             else:
                 value = (
                     self.context.settings_dialog_state["values"].get(widget, widget.value)
@@ -66,10 +75,14 @@ class SessionWorkflow(Workflow[SessionContext]):
         if page == "comparison":
             loaded = self.context.measurement_state.get("bundle")
             values["bundle"] = getattr(loaded, "fingerprint", None)
+        editor = getattr(self.context, "scene_editor", None)
+        if page == "dynamic" and editor is not None:
+            values["scene_editor"] = editor.signature()
         return {
             "fingerprint": _app._result_settings_fingerprint(values),
             "values": values,
             "uploads": uploads,
+            "scene_editor": editor.snapshot() if page == "dynamic" and editor else None,
         }
 
     def settings_match_result(self, page):
@@ -90,6 +103,7 @@ class SessionWorkflow(Workflow[SessionContext]):
         )
         self.context.run_human_room.disabled = (
             self.context.human_room_state["loaded_motion"] is None
+            or self.context.human_room_state.get("preview_loading", False)
             or self.context.human_room_state["running"]
             or self.context.gui_activity_state["dynamic"]
         )
@@ -115,7 +129,7 @@ class SessionWorkflow(Workflow[SessionContext]):
                     (
                         str(self.context.result_widgets[page][key].label or key)
                         if key in self.context.result_widgets[page]
-                        else "Primary bundle"
+                        else ("Scene Editor" if key == "scene_editor" else "Primary bundle")
                     )
                     for key in changed
                 ]
@@ -166,7 +180,9 @@ class SessionWorkflow(Workflow[SessionContext]):
                         "status", self.context.human_room_status.object
                     )
             tab_title = title + (" •" if stale else "")
-            if self.context.tabs._names[index] != tab_title:  # pylint: disable=protected-access
+            if (
+                page != "comparison" and self.context.tabs._names[index] != tab_title
+            ):  # pylint: disable=protected-access
                 self.context.tabs._names[index] = tab_title  # pylint: disable=protected-access
                 # Panel reuses unchanged TabPanels without updating titles.
                 # Keep the mounted workflow models and update only the title.
@@ -209,11 +225,19 @@ class SessionWorkflow(Workflow[SessionContext]):
                     stale or self.context.physics_state["running"] or diagnostic_busy
                 )
             elif page == "dynamic" and record:
+                export_error = record.get("export_error")
                 self.context.human_room_state["results"] = {} if stale else record["results"]
                 self.context.human_room_state["result"] = None if stale else record["result"]
+                self.context.human_room_state["export_error"] = export_error
                 self.context.gui_session_state["dynamic_cacheable"] = not stale
                 self.context.human_room_download.disabled = (
-                    stale or self.context.human_room_state["running"]
+                    stale
+                    or self.context.gui_activity_state["dynamic"]
+                    or record["result"] is None
+                    or bool(export_error)
+                )
+                self.context.human_room_download.description = (
+                    _app.html.escape(export_error) if export_error else None
                 )
                 self.context.run_human_room_diagnostics_button.disabled = (
                     stale
@@ -241,6 +265,7 @@ class SessionWorkflow(Workflow[SessionContext]):
                 "settings": settings,
                 "result": self.context.human_room_state["result"],
                 "results": dict(self.context.human_room_state["results"]),
+                "export_error": self.context.human_room_state.get("export_error"),
                 "status": str(self.context.human_room_status.object or ""),
             }
         else:
@@ -260,9 +285,13 @@ class SessionWorkflow(Workflow[SessionContext]):
         record = self.context.result_records[page]
         if record is None:
             return
+        previous_board = self.context.board.value if page == "static" else None
         self.context.gui_session_state["restoring"] = True
         try:
             settings = record["settings"]
+            editor = getattr(self.context, "scene_editor", None)
+            if page == "dynamic" and editor is not None:
+                editor.restore_applied(settings.get("scene_editor"))
             # Board options must exist before restoring its antenna indices.
             if page in {"static", "dynamic"}:
                 self.context.board.value = settings["values"]["radar.board"]
@@ -271,18 +300,42 @@ class SessionWorkflow(Workflow[SessionContext]):
                 self.context.rx_antennas.options = {f"RX{i}": i for i in range(spec.num_rx)}
             for key, widget in self.context.result_widgets[page].items():
                 if key in settings["uploads"]:
-                    upload = cast("FileInput", widget)
-                    upload.filename, upload.value = settings["uploads"][key]
+                    filename, payload = settings["uploads"][key]
+                    if widget is self.context.human_room_scene_upload:
+                        self.context.restore_scene_upload(filename, payload)
+                    else:
+                        upload = cast("FileInput", widget)
+                        upload.param.update(filename=filename, value=payload)
                 else:
                     widget.value = settings["values"][key]
+            if page == "dynamic":
+                self.context.sync_motion_coordinate_controls()
+            elif page == "static" and editor is not None:
+                # The normal board watcher ignores programmatic restoration.
+                editor.sync_board(previous_board, self.context.board.value)
             self.context.update_radar_summary()
         finally:
             self.context.gui_session_state["restoring"] = False
         if page == "dynamic":
-            await self.context.refresh_human_room_preview(mark_stale=False)
-            self.context.human_room_status.object = record.get(
-                "status", self.context.human_room_status.object
-            )
+            expected_revision = self.context.human_room_state["preview_revision"] + 1
+            expected_scene = self.context.current_scene_input_key()
+            try:
+                await self.context.refresh_human_room_preview(mark_stale=False)
+            except Exception as exc:
+                if (
+                    expected_revision == self.context.human_room_state["preview_revision"]
+                    and expected_scene == self.context.current_scene_input_key()
+                ):
+                    self.context.report_human_room_preview_error(exc)
+            else:
+                if (
+                    expected_revision == self.context.human_room_state["preview_revision"]
+                    and expected_scene == self.context.current_scene_input_key()
+                    and self.settings_match_result("dynamic")
+                ):
+                    self.context.human_room_status.object = record.get(
+                        "status", self.context.human_room_status.object
+                    )
         self.context.persist_solver_settings()
         self.context.persist_gui_uploads()
         self.context.persist_gui_session()
@@ -335,10 +388,25 @@ class SessionWorkflow(Workflow[SessionContext]):
             id(self.context.human_room_state.get("diagnostics")),
             static_record["settings"]["fingerprint"] if static_record else None,
             dynamic_record["settings"]["fingerprint"] if dynamic_record else None,
+            dynamic_record.get("export_error") if dynamic_record else None,
+            dynamic_record.get("status") if dynamic_record else None,
+            self.context.scene_editor.revision if self.context.scene_editor else 0,
+            self.context.scene_editor.signature() if self.context.scene_editor else None,
+            (
+                self.context.scene_editor.placement_preferences()
+                if self.context.scene_editor
+                else None
+            ),
         )
-        if signature == self.context.gui_session_state["result_signature"]:
-            return str(self.context.gui_session_state["result_cache_key"])
+        if (
+            signature == self.context.gui_session_state["result_signature"]
+            and self._owned_cache_key
+            and _app._get_theme_gui_results(self._owned_cache_key) is not None
+        ):
+            return self._owned_cache_key
         cache_key = _app._cache_theme_gui_results(
+            cache_key=self._owned_cache_key,
+            owner=self._cache_owner,
             static_result=static_result,
             static_settings=static_record["settings"] if static_record else None,
             static_refined=bool(self.context.physics_state.get("refined")),
@@ -351,7 +419,11 @@ class SessionWorkflow(Workflow[SessionContext]):
             dynamic_loaded_motion=self.context.human_room_state.get("loaded_motion"),
             dynamic_motion_cache_key=self.context.human_room_state.get("motion_cache_key"),
             dynamic_results=dynamic_results,
+            scene_editor=(
+                self.context.scene_editor.snapshot() if self.context.scene_editor else None
+            ),
             dynamic_settings=dynamic_record["settings"] if dynamic_record else None,
+            dynamic_export_error=dynamic_record.get("export_error") if dynamic_record else None,
             dynamic_diagnostics=self.context.human_room_state.get("diagnostics"),
             dynamic_status=dynamic_record.get("status", "") if dynamic_record else "",
             dynamic_diagnostics_status=str(
@@ -360,6 +432,7 @@ class SessionWorkflow(Workflow[SessionContext]):
         )
         self.context.gui_session_state["result_signature"] = signature
         self.context.gui_session_state["result_cache_key"] = cache_key
+        self._owned_cache_key = cache_key
         return cache_key
 
     def persist_gui_session(self, _event=None):
@@ -384,11 +457,8 @@ class SessionWorkflow(Workflow[SessionContext]):
                 "po_phase_span_by_mode"
             ],
             "top_tab": int(self.context.tabs.active),
+            "top_page": _app._GUI_PAGE_IDS[int(self.context.tabs.active)],
             "dynamic_tab": int(self.context.human_room_view_tabs.active),
-            "measurement_tab": int(self.context.measurement_view_tabs.active),
-            "adc_selection": {
-                name: int(widget.value) for name, widget in self.context.adc_selectors.items()
-            },
             "static_controls": self.context.widget_values(self.context.static_session_widgets),
             "radar_controls": self.context.widget_values(self.context.radar_session_widgets),
             "dynamic_controls": self.context.widget_values(self.context.dynamic_session_widgets),
@@ -403,18 +473,6 @@ class SessionWorkflow(Workflow[SessionContext]):
             "dynamic_result_view": self.context.dynamic_result_view_state(),
             "has_uploads": uploads_present,
             "has_motion": bool(self.context.human_room_upload.value),
-            "bundle_fixture": str(self.context.fixture.value or ""),
-            "bundle_path": str(self.context.bundle_path.value or ""),
-            "bundle_loaded": self.context.measurement_state["bundle"] is not None,
-            "background_subtraction": bool(self.context.background.value),
-            "clutter_removal": str(self.context.clutter.value),
-            "comparison_source": str(self.context.comparison_source.value),
-            "comparison_solvers": list(self.context.comparison_solvers.value),
-            "comparison_channel_zero": bool(self.context.comparison_channel_zero.value),
-            "simulated_path": str(self.context.simulated_path.value or ""),
-            "comparison_completed": bool(self.context.measurement_state["comparisons"]),
-            "comparison_kind": self.context.measurement_state["comparison_kind"],
-            "comparison_cache_key": self.context.measurement_state["comparison_cache_key"],
             "gui_result_cache_key": self.context.cache_current_gui_results(),
             "save_sequence": self.context.gui_session_state["save_sequence"],
         }
@@ -467,7 +525,13 @@ class SessionWorkflow(Workflow[SessionContext]):
                 else self.context.encoded_upload(
                     self.context.human_room_scene_upload,
                     "scene.xml",
-                    _app._MAX_SCENE_XML_UPLOAD_BYTES,
+                    (
+                        _app._MAX_SCENE_ZIP_UPLOAD_BYTES
+                        if str(self.context.human_room_scene_upload.filename)
+                        .lower()
+                        .endswith(".zip")
+                        else _app._MAX_SCENE_XML_UPLOAD_BYTES
+                    ),
                 )
             ),
         }
@@ -583,11 +647,13 @@ class SessionWorkflow(Workflow[SessionContext]):
             )
             range_doppler_slider.value = frame
 
-    def restore_cached_gui_results(self, restored):
+    def restore_cached_gui_results(self, restored, *, restore_editor=True):
         cache_key = str(restored.get("gui_result_cache_key", "") or "")
         cached = _app._get_theme_gui_results(cache_key)
         if cached is None:
             return
+        if restore_editor and self.context.scene_editor is not None:
+            self.context.scene_editor.restore(cached.get("scene_editor"))
         static_result = cached.get("static_result")
         if static_result is not None:
             self.context.gui_session_state["static_cacheable"] = True
@@ -650,6 +716,7 @@ class SessionWorkflow(Workflow[SessionContext]):
             )
             self.context.human_room_state["result"] = dynamic_results[primary_solver]
             self.context.human_room_state["results"] = dynamic_results
+            self.context.human_room_state["export_error"] = cached.get("dynamic_export_error")
             self.context.remember_result_settings("dynamic", cached.get("dynamic_settings"))
             self.context.human_room_state["diagnostics"] = (
                 None if selection_changed else cached.get("dynamic_diagnostics")
@@ -668,15 +735,7 @@ class SessionWorkflow(Workflow[SessionContext]):
             self.context.result_records["dynamic"][
                 "status"
             ] = self.context.human_room_status.object
-            self.context.human_room_download.callback = lambda: (
-                _app._human_room_export(
-                    self.context.human_room_state["result"],
-                    solver_results=self.context.human_room_state["results"],
-                )
-                if self.context.human_room_state["result"] is not None
-                else _app.BytesIO()
-            )
-            self.context.human_room_download.disabled = False
+            self.context.human_room_download.disabled = bool(cached.get("dynamic_export_error"))
             self.context.run_human_room_diagnostics_button.disabled = False
             self.context.human_room_diagnostics_status.object = str(
                 cached.get("dynamic_diagnostics_status")
@@ -688,7 +747,10 @@ class SessionWorkflow(Workflow[SessionContext]):
                     motion_time_s=float(self.context.human_room_preview_time.value),
                 )
             self.context.restore_dynamic_result_view(restored)
-        self.context.gui_session_state["result_cache_key"] = cache_key
+        # A restored/duplicated tab may read another session's snapshot, but
+        # subsequent edits must only update this session's own cache entry.
+        self.context.gui_session_state["result_cache_key"] = self._owned_cache_key or ""
+        self.context.gui_session_state["result_signature"] = None
 
     def restore_gui_session(self, event, *, page_ready=False):
         # After a theme reload the browser reports its saved state before
@@ -714,10 +776,9 @@ class SessionWorkflow(Workflow[SessionContext]):
         self.context.gui_session_state["restoring"] = True
         try:
             for navigation, value, upper in (
-                (self.context.tabs, restored.get("top_tab", 0), 2),
+                (self.context.tabs, _app._gui_navigation_index(restored), 2),
                 # Always land on the scene; cached results remain in their tab.
                 (self.context.human_room_view_tabs, 0, 1),
-                (self.context.measurement_view_tabs, restored.get("measurement_tab", 0), 5),
             ):
                 # These changes must emit Param events so Panel updates the
                 # browser-side Bokeh models.  Suppressing the events changes
@@ -726,6 +787,7 @@ class SessionWorkflow(Workflow[SessionContext]):
                 # persistence watcher from writing an intermediate state.
                 navigation.active = int(_app.np.clip(int(value), 0, upper))
 
+            previous_board = self.context.board.value
             radar_values = restored.get("radar_controls", {})
             if isinstance(radar_values, dict) and "board" in radar_values:
                 restored_board = str(radar_values["board"])
@@ -744,6 +806,14 @@ class SessionWorkflow(Workflow[SessionContext]):
                 restored.get("static_controls", {}),
             )
             self.context.motion_forward_axis.options = self.context.motion_axis_options
+            cached = _app._get_theme_gui_results(
+                str(restored.get("gui_result_cache_key", "") or "")
+            )
+            editor = self.context.scene_editor
+            if editor is not None and not editor.restore(
+                cached.get("scene_editor") if cached else None
+            ):
+                editor.sync_board(previous_board, self.context.board.value)
             dynamic_values = restored.get("dynamic_controls", {})
             if isinstance(dynamic_values, dict) and "position_mode" not in dynamic_values:
                 # Older sessions only offered the furnished room and manual
@@ -772,7 +842,9 @@ class SessionWorkflow(Workflow[SessionContext]):
             )
             previous_solver_settings = restored.get("solver_settings", {})
             po_defaults_changed = isinstance(previous_solver_settings, dict) and any(
-                name.startswith("po_") and previous_solver_settings.get(name) != value
+                name.startswith("po_")
+                and name in previous_solver_settings
+                and previous_solver_settings[name] != value
                 for name, value in restored_solver_settings.items()
             )
             restored_dynamic_solvers = restored.get("dynamic_solvers", {})
@@ -800,67 +872,8 @@ class SessionWorkflow(Workflow[SessionContext]):
             self.context.update_antenna_pattern_controls()
             self.context.update_radar_summary()
             if not po_defaults_changed:
-                self.context.restore_cached_gui_results(restored)
+                self.context.restore_cached_gui_results(restored, restore_editor=False)
 
-            has_bundle_state = any(
-                key in restored
-                for key in (
-                    "bundle_fixture",
-                    "bundle_path",
-                    "comparison_source",
-                )
-            )
-            if has_bundle_state:
-                restored_fixture = str(restored.get("bundle_fixture", ""))
-                fixture_values = set(self.context.fixture.options.values())
-                self.context.fixture.value = (
-                    restored_fixture if restored_fixture in fixture_values else ""
-                )
-                restored_bundle_path = str(restored.get("bundle_path", ""))
-                if self.context.fixture.value:
-                    restored_bundle_path = str(self.context.fixture.value)
-                elif self.context.remote_access and restored_bundle_path:
-                    try:
-                        restored_bundle_path = _app._authorized_server_path(
-                            restored_bundle_path,
-                            remote_access=True,
-                            trusted_paths=self.context.trusted_bundle_paths,
-                        )
-                    except (OSError, PermissionError, RuntimeError, ValueError):
-                        restored_bundle_path = ""
-                if self.context.fixture.value == "":
-                    self.context.custom_bundle_path["value"] = restored_bundle_path
-                self.context.bundle_path.value = restored_bundle_path
-                self.context.background.value = bool(restored.get("background_subtraction", False))
-                restored_clutter = str(restored.get("clutter_removal", "none"))
-                self.context.clutter.value = (
-                    restored_clutter
-                    if restored_clutter in self.context.clutter.options
-                    else "none"
-                )
-                restored_solvers = restored.get("comparison_solvers", ["po"])
-                if isinstance(restored_solvers, list):
-                    self.context.comparison_solvers.value = [
-                        str(solver) for solver in restored_solvers if str(solver) in _app.SOLVERS
-                    ]
-                self.context.comparison_channel_zero.value = bool(
-                    restored.get("comparison_channel_zero", False)
-                )
-                restored_simulated_path = str(restored.get("simulated_path", ""))
-                if self.context.remote_access and restored_simulated_path:
-                    try:
-                        restored_simulated_path = _app._authorized_server_path(
-                            restored_simulated_path,
-                            remote_access=True,
-                            trusted_paths=self.context.trusted_simulated_paths,
-                        )
-                    except (OSError, PermissionError, RuntimeError, ValueError):
-                        restored_simulated_path = ""
-                self.context.simulated_path.value = restored_simulated_path
-                restored_source = str(restored.get("comparison_source", "run"))
-                if restored_source in self.context.comparison_source.options.values():
-                    self.context.comparison_source.value = restored_source
-                self.context.update_comparison_source_visibility()
         except (TypeError, ValueError):
             return
         finally:
@@ -885,14 +898,7 @@ class SessionWorkflow(Workflow[SessionContext]):
         if restored.get("has_uploads") or restored.get("has_motion"):
             pass
         elif self.context.human_room_state.get("preview") is None:
-            self.context.human_room_scene.object = _app._human_room_scene_figure(
-                None,
-                self.context.go,
-                frame_index=0,
-                radar_orientation_deg=self.context.current_dynamic_radar_orientation(),
-                room_boxes_override=self.context.current_room_boxes_override(),
-                plot_template=self.context.plot_template,
-            )
+            self.context.human_room_scene.object = self.context.human_room_scene_figure(None)
             source, _filename = self.context.current_human_room_source()
             if source is not None:
                 try:
@@ -904,69 +910,7 @@ class SessionWorkflow(Workflow[SessionContext]):
                         self.context.refresh_human_room_preview(mark_stale=False)
                     )
 
-        if not restored.get("bundle_loaded") or not self.context.bundle_path.value:
-            self.context.persist_gui_session()
-            return
-
-        async def restore_loaded_bundle():
-            await self.context.on_load_bundle(None)
-            if self.context.measurement_state["bundle"] is None:
-                return
-            for name, widget in self.context.adc_selectors.items():
-                value = restored.get("adc_selection", {}).get(name, 0)
-                widget.value = int(_app.np.clip(int(value), 0, widget.end))
-            restored_source = str(restored.get("comparison_source", "run"))
-            if restored_source in self.context.comparison_source.options.values():
-                self.context.comparison_source.value = restored_source
-            self.context.update_comparison_source_visibility()
-            comparison_cache_key = str(restored.get("comparison_cache_key", "") or "")
-            cached_comparison = _app._get_theme_comparison(
-                comparison_cache_key,
-                bundle_fingerprint=self.context.measurement_state["bundle"].fingerprint,
-            )
-            if bool(restored.get("comparison_completed")) and cached_comparison:
-                self.context.set_comparison_status(
-                    "info",
-                    "Restoring comparison",
-                    "Applying the selected theme.",
-                )
-                cached_results = []
-                for candidate in cached_comparison["candidates"]:
-                    key, label, heading, detail, adc = candidate
-                    comparison = await _app.asyncio.to_thread(
-                        self.context.measurement_state["bundle"].compare_adc,
-                        adc,
-                        background_subtraction=cached_comparison["background_subtraction"],
-                        clutter_removal=cached_comparison["clutter_removal"],
-                        channel_indices=cached_comparison["channel_indices"],
-                    )
-                    cached_results.append((key, label, heading, detail, adc, comparison))
-                self.context.measurement_state["comparison_cache_key"] = comparison_cache_key
-                self.context.render_comparison_results(
-                    cached_results,
-                    comparison_kind=str(cached_comparison["comparison_kind"]),
-                    configuration_signature=cached_comparison.get("configuration_signature"),
-                    result_settings=cached_comparison.get("result_settings"),
-                )
-                self.context.persist_gui_session()
-                return
-            should_restore_saved_comparison = (
-                bool(restored.get("comparison_completed"))
-                and restored.get("comparison_kind") == "saved"
-                and restored_source != "run"
-                and (restored_source != "saved" or bool(self.context.simulated_path.value))
-            )
-            if should_restore_saved_comparison:
-                await self.context.on_compare(None)
-            self.context.persist_gui_session()
-
-        try:
-            loop = _app.asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self.context.gui_session_state["bundle_restore_task"] = loop.create_task(
-            restore_loaded_bundle()
-        )
+        self.context.persist_gui_session()
 
     def decoded_upload(self, restored, extensions, max_bytes):
         if not isinstance(restored, dict):
@@ -986,11 +930,11 @@ class SessionWorkflow(Workflow[SessionContext]):
             return None
         return (filename, payload) if payload else None
 
-    def restore_gui_uploads(self, event, *, page_ready=False):
+    async def restore_gui_uploads(self, event, *, page_ready=False):
         # Same ordering as restore_gui_session: wait for the connected page.
         if not page_ready and not self.context.pn.state.loaded:
             self.context.pn.state.onload(
-                lambda: self.context.restore_gui_uploads(event, page_ready=True)
+                _app.partial(self.context.restore_gui_uploads, event, page_ready=True)
             )
             return
         restored = getattr(event, "new", None)
@@ -1017,10 +961,11 @@ class SessionWorkflow(Workflow[SessionContext]):
                 (
                     "scene_xml",
                     self.context.human_room_scene_upload,
-                    (".xml",),
-                    _app._MAX_SCENE_XML_UPLOAD_BYTES,
+                    (".xml", ".zip"),
+                    _app._MAX_SCENE_ZIP_UPLOAD_BYTES,
                 )
             )
+        self.context.gui_session_state["dynamic_restore_task"] = _app.asyncio.current_task()
         self.context.gui_session_state["restoring_uploads"] = True
         try:
             for name, widget, extensions, max_bytes in upload_specs:
@@ -1032,33 +977,61 @@ class SessionWorkflow(Workflow[SessionContext]):
                 if decoded is None:
                     continue
                 filename, payload = decoded
-                with param.parameterized.discard_events(widget):
-                    widget.filename = filename
-                    widget.value = payload
+                if (
+                    name == "scene_xml"
+                    and filename.lower().endswith(".xml")
+                    and len(payload) > _app._MAX_SCENE_XML_UPLOAD_BYTES
+                ):
+                    continue
+                if name == "scene_xml":
+                    self.context.restore_scene_upload(filename, payload)
+                else:
+                    with param.parameterized.discard_events(widget):
+                        widget.param.update(filename=filename, value=payload)
             self.context.on_human_room_upload_filename(
                 type("UploadEvent", (), {"new": self.context.human_room_upload.filename})()
             )
         finally:
             self.context.gui_session_state["restoring_uploads"] = False
 
-        self.context.sync_human_position_bounds()
-        self.context.refresh_result_validity()
+        expected_revision = self.context.human_room_state["preview_revision"]
+        expected_scene = self.context.current_scene_input_key()
 
-        if self.context.human_room_state.get("preview") is not None:
-            self.context.persist_gui_session()
-            return
+        def outdated():
+            return (
+                expected_revision != self.context.human_room_state["preview_revision"]
+                or expected_scene != self.context.current_scene_input_key()
+                or self.context.gui_session_state.get("dynamic_restore_task")
+                is not _app.asyncio.current_task()
+            )
 
-        async def restore_dynamic_uploads():
+        try:
+            source, _ = await self.context.prepare_human_room_scene()
+            if outdated():
+                return
+            if self.context.current_human_room_scene()[0] is not source:
+                return
+            self.context.sync_human_position_bounds()
+            if self.context.human_room_state.get("preview") is not None:
+                # A cached motion preview can be drawn before its uploaded room
+                # arrives. Redraw the room and radar once its assets are ready.
+                self.context.human_room_preset.disabled = source is not None
+                self.context.display_human_room_frame(
+                    int(self.context.human_room_player.value),
+                    motion_time_s=float(self.context.human_room_preview_time.value),
+                    rebuild_scene=True,
+                )
+                self.context.persist_gui_session()
+                return
+            self.context.refresh_result_validity()
+            expected_revision += 1
             await self.context.refresh_human_room_preview(mark_stale=False)
+            if outdated():
+                return
             self.context.apply_pending_dynamic_frame_state(
                 self.context.gui_session_state["restored_state"]
             )
             self.context.persist_gui_session()
-
-        try:
-            loop = _app.asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self.context.gui_session_state["dynamic_restore_task"] = loop.create_task(
-            restore_dynamic_uploads()
-        )
+        except Exception as exc:
+            if not outdated():
+                self.context.report_human_room_preview_error(exc)

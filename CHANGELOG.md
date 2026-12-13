@@ -2,6 +2,76 @@
 
 All notable changes to HERMES will be recorded in this file.
 
+## 0.3.0 - 2026-12-13
+
+- Add a Scene Editor for room materials and radar placement with a live
+  floor plan, exact coordinates, camera-preserving selection and portable
+  radar settings. Apply the result to Dynamic Scenes and reuse the export
+  in the CLI. Applying a scene without radar metadata preserves the selected
+  board and its settings, including after a reload without cached results.
+- Keep Dynamic Scenes responsive during ZIP import. Preserve uploads, room
+  placement and results across theme changes, and let failed imports retry.
+  Add `hermes-gui -np` for launches without password sign-in.
+- Preserve completed runs when bundle export fails. The headless runner
+  writes an NPZ checkpoint and returns a nonzero status if the requested
+  bundle cannot be written.
+- Add a Wideband PO checkbox and a matching headless option. Python PO
+  configurations continue to use wideband integration by default.
+
+- Import Blender Mitsuba/Sionna XML scenes with relative mesh assets from any
+  working directory. Accept XML/assets ZIP uploads in the local GUI and scene
+  CLI, retaining assets through previews, running jobs and exports. Publish
+  `scene/scene.xml` plus the referenced asset hierarchy for portable replay.
+  Preview ASCII/binary PLY and OBJ meshes using their XML `to_world` transforms;
+  retain ZIP uploads across GUI theme reloads.
+
+- Local GUI uploads of standalone XML can use absolute asset paths on the host.
+  Upload the XML and its linked assets together as a ZIP for portable export.
+  OBJ material and texture dependencies are checked when exporting a result
+  bundle. Scene ZIP imports check the exact filenames referenced by the XML.
+
+- Resolve absolute mesh filenames before checking scene-folder containment,
+  accepting paths through aliases such as macOS `/tmp` and `/var`. Describe
+  missing files as scene assets in import errors.
+
+- Report corrupt scene ZIPs and missing assets as input errors. Check scene
+  dependencies for portability before simulation and allow valid local scenes
+  to simulate even when their assets cannot be bundled. Keep bundles loadable
+  when an optional mesh preview fails, and support copying and pickling loaded
+  scenes with their asset ownership intact.
+
+- Build a separate `hermes-adc-tools` converter distribution with only NumPy
+  and SciPy dependencies. Publish MAT output on filesystems without hard links
+  while preserving the existing-output check; MAT v7.3 remains optional.
+
+- Write bundle schema v3 with unified `scene.metadata`, parameterized
+  `motion.placement`, and source `provenance`, removing the exported environment
+  sidecar. Keep v1/v2 bundles readable. Every primary, per-solver and background
+  ADC NPZ now carries a versioned sensor/waveform snapshot, explicit physical
+  channel geometry, units, IQ conventions and complete sample timing coordinates.
+  Reject conflicting embedded/shared metadata. Add standalone Python reading
+  and `mmwave-adc-to-mat`, preserving complex samples, axes and metadata in MAT
+  v5 or optional v7.3 (`[matlab]` extra).
+
+- Define sensor-local axes, physical/virtual position columns, angle signs,
+  mixer equations and far-field steering phase inside every ADC artifact and
+  its MATLAB metadata struct. GUI exporters now write the v3 scene/motion/
+  provenance layout directly; motion coordinate settings and target anchors
+  stay with their owners, including during legacy sidecar conversion.
+
+- Preserve weak PO and hybrid PO range-profile curves in the GUI instead of
+  dropping values below -80 dB, with axes fitted consistently across frames.
+
+- Expose independent complex transmit/receive polarization fields through the
+  full PO snapshot API, including quadrature, analytic integration and wideband
+  facet responses. Existing polarization defaults remain unchanged.
+- Add an orthonormal transverse linear-polarization reference basis with
+  explicit propagation-direction and phase-sign conventions, stable vector
+  normalization and per-direction fallbacks at the reference axis.
+- Report actual refinement blockers and subdivision diagnostics consistently
+  across PO integration modes, reusing converged geometry checks for progress
+  callbacks.
+
 ## 0.2.0 - 2026-10-23
 
 - Add immutable release-reference comparisons, analytic PEC plate/sphere mesh

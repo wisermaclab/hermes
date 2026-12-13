@@ -33,7 +33,7 @@ def test_measurement_bundle_loads_products_and_self_comparison():
     products = measurement.primary_products()
     comparison = measurement.compare_adc(measurement.primary_adc)
 
-    assert measurement.schema_version == 2
+    assert measurement.schema_version == 2  # Existing fixtures retain their released schema.
     assert measurement.profile == "hermes"
     assert measurement.data_origin == "measurement"
     assert measurement.can_resimulate is True

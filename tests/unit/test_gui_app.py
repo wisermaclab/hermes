@@ -91,6 +91,15 @@ from mmWaveRadar.targets import MeshSequence  # noqa: E402
 from mmWaveRadar.measurements import compute_radar_products, load_bundle  # noqa: E402
 
 
+def _build_legacy_bundle_controller_app(**kwargs):
+    from mmWaveRadar.gui.assembly import AppBuilder
+
+    builder = AppBuilder(**kwargs)
+    application = builder.build()
+    application.main[0].append(("Private bundle controller", builder.measurement_tab))
+    return application
+
+
 def _callback_scope(callback):
     """Inspect legacy closures and explicitly injected workflow contexts."""
     owner = getattr(callback, "__self__", None)
@@ -646,8 +655,11 @@ def test_absolute_plot_limits_ignore_a_vanishing_solver_floor():
     assert limits_with_rt == limits_without_rt
 
 
-def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
-    application = build_app()
+def test_gui_builds_with_scene_editor_and_settings(monkeypatch):
+    from mmWaveRadar.gui.assembly import AppBuilder
+
+    builder = AppBuilder()
+    application = builder.build()
 
     assert {"plotly", "filedropper"}.issubset(
         pn.extension._loaded_extensions  # pylint: disable=protected-access
@@ -659,8 +671,11 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
     assert tabs._names == [  # pylint: disable=protected-access
         "Static Target",
         "Dynamic Scenes",
-        "Bundle Comparison",
+        "Scene Editor",
     ]
+    assert not any(w.label == "Comparison source" for w in tabs.select(pn.widgets.Widget))
+    # The public GUI is verified above; retain isolated backend-controller coverage below.
+    tabs.append(("Private bundle controller", builder.measurement_tab))
     assert tabs.dynamic is False
     assert application.theme_toggle is False
     assert application.theme is pn.template.DarkTheme
@@ -743,7 +758,7 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
     }
     assert tabs.active == 1
     assert dynamic_view_tabs.active == 0
-    assert measurement_view_tabs.active == 5
+    assert measurement_view_tabs.active == 0  # Old comparison navigation is ignored.
     assert len(application.modal) == 1
     settings = application.modal[0]
     assert settings.width is None
@@ -1218,9 +1233,9 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
         next(
             widget
             for widget in tabs.select(pn.widgets.FileInput)
-            if widget.label == "Static environment scene (.xml, optional)"
+            if widget.label == "Static environment scene (.xml or .zip, optional)"
         ).accept
-        == ".xml"
+        == ".xml,.zip"
     )
     assert any(
         widget.label == "Licensed SMPL model directory"
@@ -1237,7 +1252,7 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
     scene_upload = next(
         widget
         for widget in dynamic_controls.select(pn.widgets.FileInput)
-        if widget.label == "Static environment scene (.xml, optional)"
+        if widget.label == "Static environment scene (.xml or .zip, optional)"
     )
     # Start and Stop sit in the page's run bar beside the run status.
     assert run_button not in dynamic_controls.select(pn.widgets.Button)
@@ -1474,7 +1489,7 @@ def test_gui_builds_with_three_public_workflows_and_settings(monkeypatch):
     comparison_modes.value = ["po", "rt"]
     assert set(comparison_state["comparisons"]) == {"po"}
     assert set(comparison_state["simulated_adcs"]) == {"po"}
-    assert tabs._names[2] == "Bundle Comparison •"
+    assert tabs._names[2] == "Scene Editor"
     assert all(results.visible for results in candidate_results)
     assert simulated_download.disabled is True
     assert simulated_download.callback().getvalue() == b""
@@ -1671,8 +1686,18 @@ def test_dynamic_failure_clears_progress_and_renders_error_once(monkeypatch):
     def fail(**_kwargs):
         raise ValueError("expected x < y & z")
 
+    context = run.__self__.context
+    persist = context.persist_gui_session
+    saved_statuses = []
+
+    def persist_session(*args, **kwargs):
+        saved_statuses.append(context.human_room_status.object)
+        return persist(*args, **kwargs)
+
     monkeypatch.setattr(gui_app_module, "run_human_room_experiment", fail)
+    monkeypatch.setattr(context, "persist_gui_session", persist_session)
     asyncio.run(run(None))
+    assert context.human_room_status.object in saved_statuses
     assert closure["human_room_state"]["running"] is False
     assert closure["human_room_results"].loading is False
     assert "in progress" not in str(closure["human_room_results"][0].object)
@@ -1880,185 +1905,59 @@ def test_gui_template_initializes_server_document_resources():
     assert not [issue for issue in check_integrity(document.models).error if issue.code == 1021]
 
 
-def test_bundle_comparison_state_restores_across_theme_reload():
-    application = build_app()
-    tabs = application.main[0]
-    storage = next(
-        component
-        for component in application.header[0].select(pn.reactive.ReactiveHTML)
-        if "loaded_state" in component.param
-    )
-    fixture = next(
-        widget
-        for widget in tabs.select(pn.widgets.Select)
-        if widget.label == "Measurement benchmark"
-    )
-    load_button = next(
-        widget
-        for widget in tabs.select(pn.widgets.Button)
-        if widget.label == "Load and validate bundle"
-    )
-    load_callback = next(
-        watcher.fn
-        for watcher in load_button.param.watchers["clicks"]["value"]
-        if getattr(watcher.fn, "__name__", "") == "on_load_bundle"
-    )
-    bundle_path = _callback_scope(load_callback).nonlocals["bundle_path"]
-    background = next(
-        widget
-        for widget in tabs.select(pn.widgets.Checkbox)
-        if widget.label == "Background subtraction"
-    )
-    clutter = next(
-        widget for widget in tabs.select(pn.widgets.Select) if widget.label == "Clutter removal"
-    )
-    comparison_source = next(
-        widget for widget in tabs.select(pn.widgets.Select) if widget.label == "Comparison source"
-    )
-    comparison_modes = next(
-        widget
-        for widget in tabs.select(pn.widgets.MultiChoice)
-        if widget.label == "Bundle solvers"
-    )
-    channel_zero = next(
-        widget for widget in tabs.select(pn.widgets.Checkbox) if widget.label == "Channel 0 only"
-    )
-    compare_button = next(
-        widget for widget in tabs.select(pn.widgets.Button) if widget.label == "Run simulation"
-    )
-    compare_callback = next(
-        watcher.fn
-        for watcher in compare_button.param.watchers["clicks"]["value"]
-        if getattr(watcher.fn, "__name__", "") == "on_compare"
-    )
-    simulated_path = _callback_scope(compare_callback).nonlocals["simulated_path"]
-    included_fixture = next(value for value in fixture.options.values() if value)
-    cached_bundle = load_bundle(included_fixture)
-    comparison_cache_key = _cache_theme_comparison(
-        bundle_fingerprint=cached_bundle.fingerprint,
-        comparison_kind="saved",
-        candidates=[
-            (
-                "saved",
-                "external ADC",
-                "Loaded",
-                "External Adc",
-                cached_bundle.primary_adc,
-            )
-        ],
-        background_subtraction=False,
-        clutter_removal="mean",
-        channel_indices=None,
-    )
-    restore_callback = next(
-        watcher.fn
-        for watcher in storage.param.watchers["loaded_state"]["value"]
-        if getattr(watcher.fn, "__name__", "") == "restore_gui_session"
-    )
-    restore_state = _callback_scope(restore_callback).nonlocals["gui_session_state"]
+def test_legacy_bundle_session_returns_to_dynamic_without_loading_comparison():
+    from mmWaveRadar.gui.assembly import AppBuilder
+    from unittest.mock import AsyncMock
 
-    async def restore_state_and_bundle():
-        storage.loaded_state = {
-            "schema_version": 1,
-            "top_tab": 2,
-            "dynamic_tab": 0,
-            "measurement_tab": 3,
-            "bundle_fixture": included_fixture,
-            "bundle_path": included_fixture,
-            "bundle_loaded": True,
-            "background_subtraction": False,
-            "clutter_removal": "mean",
-            "comparison_source": "saved",
-            "comparison_solvers": ["po", "rt"],
-            "comparison_channel_zero": True,
-            "simulated_path": "/tmp/persisted-candidate.npz",
-            "comparison_completed": True,
-            "comparison_kind": "saved",
-            "comparison_cache_key": comparison_cache_key,
-            "has_motion": False,
-            "load_sequence": 2,
-        }
-        restore_task = restore_state["bundle_restore_task"]
-        assert restore_task is not None
-        await restore_task
-
-    asyncio.run(restore_state_and_bundle())
-
-    assert tabs.active == 2
-    assert fixture.value == included_fixture
-    assert bundle_path.value == included_fixture
-    assert background.value is False
-    assert clutter.value == "mean"
-    assert comparison_source.value == "saved"
-    assert comparison_modes.value == ["po", "rt"]
-    assert channel_zero.value is True
-    assert simulated_path.value == "/tmp/persisted-candidate.npz"
-    measurement_state = _callback_scope(restore_callback).nonlocals["measurement_state"]
-    assert measurement_state["bundle"] is not None
-    assert measurement_state["comparison_cache_key"] == comparison_cache_key
-    assert set(measurement_state["comparisons"]) == {"saved"}
-    assert storage.saved_state["bundle_loaded"] is True
-
-    channel_zero.value = False
-    assert storage.saved_state["comparison_channel_zero"] is False
-    assert storage.saved_state["comparison_solvers"] == ["po", "rt"]
-    background.value = True
-    assert storage.saved_state["background_subtraction"] is True
-
-
-def test_bundle_adc_selection_persists_immediately_and_restores():
-    app = build_app()
-    tabs = app.main[0]
-    storage = next(
-        c for c in app.header[0].select(pn.reactive.ReactiveHTML) if "loaded_state" in c.param
-    )
-    load = next(w for w in tabs.select(pn.widgets.Button) if w.label == "Load and validate bundle")
-    load_callback = next(
-        w.fn
-        for w in load.param.watchers["clicks"]["value"]
-        if getattr(w.fn, "__name__", "") == "on_load_bundle"
-    )
-    asyncio.run(load_callback(None))
-    selectors = {
-        name: next(w for w in tabs.select(pn.widgets.IntInput) if w.label == f"ADC {name}")
-        for name in ("frame", "chirp", "channel")
+    builder = AppBuilder()
+    builder.build()
+    context = builder.context
+    context.on_load_bundle = AsyncMock()
+    saved = {
+        "schema_version": 2,
+        "top_tab": 2,
+        "bundle_loaded": True,
+        "bundle_path": "/tmp/old-primary-bundle",
+        "comparison_completed": True,
+        "comparison_source": "saved",
+        "simulated_path": "/tmp/old-adc.npz",
     }
-    expected = {}
-    for name, selector in selectors.items():
-        assert selector.disabled is False
-        expected[name] = min(1, selector.end)
-        selector.value = expected[name]
-        assert storage.saved_state["adc_selection"][name] == expected[name]
-    assert expected["chirp"] == 1
-    assert expected["channel"] == 1
-    saved = json.loads(json.dumps(storage.saved_state))
 
-    restored = build_app()
-    restored_storage = next(
-        c for c in restored.header[0].select(pn.reactive.ReactiveHTML) if "loaded_state" in c.param
-    )
-    restore = next(
-        w.fn
-        for w in restored_storage.param.watchers["loaded_state"]["value"]
-        if getattr(w.fn, "__name__", "") == "restore_gui_session"
-    )
-    restore_state = _callback_scope(restore).nonlocals["gui_session_state"]
+    async def restore():
+        context.restore_gui_session(SimpleNamespace(new=saved), page_ready=True)
+        await asyncio.sleep(0)
 
-    async def restore_bundle():
-        restored_storage.loaded_state = saved
-        await restore_state["bundle_restore_task"]
+    asyncio.run(restore())
+    assert context.tabs.active == 1
+    assert context.tabs._names == ["Static Target", "Dynamic Scenes", "Scene Editor"]
+    context.on_load_bundle.assert_not_awaited()
+    assert context.gui_session_storage.saved_state["top_page"] == "dynamic"
+    assert "bundle_path" not in context.gui_session_storage.saved_state
+    assert "comparison_completed" not in context.gui_session_storage.saved_state
 
-    asyncio.run(restore_bundle())
-    for name, value in expected.items():
-        selector = next(
-            w for w in restored.main[0].select(pn.widgets.IntInput) if w.label == f"ADC {name}"
-        )
-        assert selector.value == value
-    assert restored_storage.saved_state["adc_selection"] == expected
+
+def test_scene_editor_navigation_persists_by_name_and_restores():
+    from mmWaveRadar.gui.assembly import AppBuilder
+
+    original = AppBuilder()
+    original.build()
+    original.context.tabs.active = 2
+    saved = original.context.gui_session_storage.saved_state
+    assert saved["top_tab"] == 2
+    assert saved["top_page"] == "scene_editor"
+    restored = AppBuilder()
+    restored.build()
+
+    async def restore():
+        restored.context.restore_gui_session(SimpleNamespace(new=saved), page_ready=True)
+        await asyncio.sleep(0)
+
+    asyncio.run(restore())
+    assert restored.context.tabs.active == 2
 
 
 def test_stale_bundle_load_cannot_commit_after_selection_changes(monkeypatch):
-    application = build_app()
+    application = _build_legacy_bundle_controller_app()
     tabs = application.main[0]
     load_button = next(
         button
@@ -2098,7 +1997,8 @@ def test_stale_bundle_load_cannot_commit_after_selection_changes(monkeypatch):
     assert load_button.disabled is False
 
 
-def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
+@pytest.mark.parametrize("scene_zip", [False, True])
+def test_static_dynamic_controls_and_uploads_restore_across_theme_reload(scene_zip):
     application = build_app()
     tabs = application.main[0]
     storage = next(
@@ -2124,7 +2024,14 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     hybrid_po = widgets["Hybrid PO"]
     static_upload = widgets["Human mesh (.obj or .npz)"]
     motion_upload = widgets["AMASS-like human motion (.npz)"]
-    scene_upload = widgets["Static environment scene (.xml, optional)"]
+    scene_upload = widgets["Static environment scene (.xml or .zip, optional)"]
+    scene_filename = "room.zip" if scene_zip else "room.xml"
+    scene_payload = b'<scene version="3.0.0"/>'
+    if scene_zip:
+        archive_bytes = BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w") as archive:
+            archive.writestr("scene.xml", scene_payload)
+        scene_payload = archive_bytes.getvalue()
 
     changed_values = {
         static_range: 3.1,
@@ -2145,7 +2052,7 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     for widget, filename, payload in (
         (static_upload, "subject.obj", b"mesh bytes"),
         (motion_upload, "walk.npz", b"motion bytes"),
-        (scene_upload, "room.xml", b'<scene version="3.0.0"/>'),
+        (scene_upload, scene_filename, scene_payload),
     ):
         with param.parameterized.discard_events(widget):
             widget.filename = filename
@@ -2212,8 +2119,8 @@ def test_static_dynamic_controls_and_uploads_restore_across_theme_reload():
     assert static_upload.value == b"mesh bytes"
     assert motion_upload.filename == "walk.npz"
     assert motion_upload.value == b"motion bytes"
-    assert scene_upload.filename == "room.xml"
-    assert scene_upload.value == b'<scene version="3.0.0"/>'
+    assert scene_upload.filename == scene_filename
+    assert scene_upload.value == scene_payload
 
 
 @pytest.mark.parametrize(
@@ -2361,6 +2268,7 @@ def test_completed_dynamic_results_restore_from_theme_cache(monkeypatch, selecti
     [
         ("hybrid_calibration", "none", {"dynamic", "comparison"}),
         ("hybrid_coupling", False, {"dynamic"}),
+        ("po_wideband_integration", True, {"static", "dynamic"}),
         ("rt_refresh_frames", 2, {"static", "dynamic", "comparison"}),
         ("po_refresh_on_phase_error_rad", 0.037, {"static", "dynamic", "comparison"}),
     ],
@@ -2693,12 +2601,71 @@ def test_gui_launcher_serves_browser_icon_probe_routes(monkeypatch):
     assert patterns[0][1].__name__ == "HermesIconHandler"
 
 
+@pytest.mark.parametrize("flag", ["-np", "--no-password"])
+def test_gui_launcher_can_skip_password_without_generating_credentials(monkeypatch, capsys, flag):
+    served = {}
+    monkeypatch.setattr(
+        pn,
+        "serve",
+        lambda *args, **kwargs: served.update(args=args, kwargs=kwargs),
+    )
+    monkeypatch.setattr(
+        gui_cli_module,
+        "_build_launch_auth_provider",
+        lambda *_: pytest.fail("password-free launch must not configure login"),
+    )
+    for method in ("token_urlsafe", "token_hex"):
+        monkeypatch.setattr(
+            gui_cli_module.secrets,
+            method,
+            lambda *_: pytest.fail("password-free launch must not generate credentials"),
+        )
+
+    assert gui_cli_module.main([flag, "--no-browser"]) == 0
+    # Passing auth_provider=None crashes Bokeh; omit it so the server uses
+    # its normal unauthenticated provider.
+    assert "auth_provider" not in served["kwargs"]
+    assert "cookie_secret" not in served["kwargs"]
+    assert served["kwargs"]["address"] == "127.0.0.1"
+    assert served["kwargs"]["websocket_origin"] == ["127.0.0.1:5006"]
+    assert "HERMES per-launch password:" not in capsys.readouterr().err
+
+
+def test_gui_launcher_requires_password_by_default(monkeypatch, capsys):
+    served = {}
+    monkeypatch.setattr(
+        pn,
+        "serve",
+        lambda *args, **kwargs: served.update(args=args, kwargs=kwargs),
+    )
+    assert gui_cli_module.main(["--no-browser"]) == 0
+    assert served["kwargs"]["auth_provider"].login_url == "/__hermes_login"
+    assert len(served["kwargs"]["cookie_secret"]) == 64
+    assert "HERMES per-launch password:" in capsys.readouterr().err
+
+
+def test_gui_launcher_names_replacement_for_removed_bundle_flag(capsys):
+    with pytest.raises(SystemExit) as exc:
+        gui_cli_module.main(["--bundle", "old.zip"])
+    assert exc.value.code == 2
+    assert (
+        "--bundle was removed; use mmwave-validation-benchmark --clip" in capsys.readouterr().err
+    )
+
+
 def test_gui_launcher_rejects_remote_bind_without_unsafe_override(capsys):
     with pytest.raises(SystemExit) as exc_info:
         gui_cli_module.main(
             ["--address", "0.0.0.0", "--no-browser"],
         )
 
+    assert exc_info.value.code == 2
+    assert "refusing non-loopback --address" in capsys.readouterr().err
+
+
+def test_no_password_does_not_bypass_remote_bind_override(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        gui_cli_module.main(["-np", "--address", "0.0.0.0", "--no-browser"])
     assert exc_info.value.code == 2
     assert "refusing non-loopback --address" in capsys.readouterr().err
 
@@ -2745,10 +2712,10 @@ def test_gui_launcher_marks_unsafe_remote_app_as_restricted(
     assert len(served["kwargs"]["cookie_secret"]) == 64
     assert served["kwargs"]["auth_provider"].get_user is not None
     expected_websocket_limit = gui_cli_module._websocket_message_limit(
-        max(
-            gui_app_module._MAX_MOTION_UPLOAD_BYTES,
-            gui_app_module._MAX_STATIC_MESH_UPLOAD_BYTES,
-            gui_app_module._MAX_SCENE_XML_UPLOAD_BYTES,
+        gui_app_module._MAX_MOTION_UPLOAD_BYTES
+        + gui_app_module._MAX_STATIC_MESH_UPLOAD_BYTES
+        + max(
+            gui_app_module._MAX_SCENE_XML_UPLOAD_BYTES, gui_app_module._MAX_SCENE_ZIP_UPLOAD_BYTES
         )
     )
     assert served["kwargs"]["websocket_max_message_size"] == (expected_websocket_limit)
@@ -2770,10 +2737,6 @@ def test_gui_launch_auth_rejects_cross_site_before_session_creation():
         def __init__(self, fetch_site, cookie):
             self.request = Request(fetch_site)
             self.cookie = cookie
-            self.headers = {}
-
-        def set_header(self, name, value):
-            self.headers[name] = value
 
         def get_secure_cookie(self, _name, max_age_days=None):
             del max_age_days
@@ -2781,12 +2744,28 @@ def test_gui_launch_auth_rejects_cross_site_before_session_creation():
 
     same_origin = Handler("same-origin", b"hermes")
     assert provider.get_user(same_origin) == "hermes"
-    assert same_origin.headers["X-Frame-Options"] == "DENY"
-    assert "frame-ancestors 'none'" in same_origin.headers["Content-Security-Policy"]
 
     assert provider.get_user(Handler("cross-site", b"hermes")) is None
     assert provider.get_user(Handler("", b"hermes")) is None
     assert provider.get_user(Handler("same-origin", None)) is None
+
+
+@pytest.mark.parametrize("args", [[], ["-np"]])
+def test_launcher_applies_security_headers_to_http_pages_in_both_modes(monkeypatch, args):
+    from tornado.httputil import HTTPHeaders, HTTPServerRequest
+
+    options = {}
+    monkeypatch.setattr(pn, "serve", lambda *_args, **kwargs: options.update(kwargs))
+    assert gui_cli_module.main([*args, "--no-browser"]) == 0
+    [page_headers] = options["transforms"]
+    transform = page_headers(HTTPServerRequest(uri="/"))
+    headers = HTTPHeaders({"Content-Type": "text/html; charset=UTF-8"})
+    for status in (200, 403, 404):
+        _, response, _ = transform.transform_first_chunk(status, headers.copy(), b"", True)
+        assert response["X-Frame-Options"] == "DENY"
+        assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
+        assert response["Cache-Control"] == "no-store"
+        assert response["Referrer-Policy"] == "no-referrer"
 
 
 @pytest.mark.parametrize("fetch_site", [None, "same-origin", "none"])
@@ -2906,7 +2885,7 @@ def test_remote_gui_locks_and_enforces_server_side_inputs(monkeypatch):
         "_default_human_mesh_path",
         lambda: pytest.fail("remote app must not inspect the private mesh"),
     )
-    application = build_app(remote_access=True)
+    application = _build_legacy_bundle_controller_app(remote_access=True)
     tabs = application.main[0]
     widgets = {
         widget.label: widget
@@ -2915,7 +2894,7 @@ def test_remote_gui_locks_and_enforces_server_side_inputs(monkeypatch):
     }
 
     smpl_dir = widgets["Licensed SMPL model directory"]
-    scene_upload = widgets["Static environment scene (.xml, optional)"]
+    scene_upload = widgets["Static environment scene (.xml or .zip, optional)"]
     assert smpl_dir.disabled is True
     assert scene_upload.disabled is True
 
@@ -2952,7 +2931,7 @@ def test_remote_gui_locks_and_enforces_server_side_inputs(monkeypatch):
     scene_callback = next(
         watcher.fn
         for watcher in scene_upload.param.watchers["value"]["value"]
-        if getattr(watcher.fn, "__name__", "") == "on_human_room_controls"
+        if getattr(watcher.fn, "__name__", "") == "on_human_room_input_change"
     )
     refresh_preview = _callback_scope(scene_callback).nonlocals["refresh_human_room_preview"]
     current_scene = _callback_scope(refresh_preview).nonlocals["current_human_room_scene"]
@@ -3131,6 +3110,23 @@ def test_human_floor_check_uses_the_floor_surface_and_contact_tolerance(
         np.testing.assert_allclose(overlay["customdata"], [-100.0 * (lowest_z + 1.0)], atol=1e-4)
 
 
+@pytest.mark.parametrize(
+    "floor_name", ["Floor_1", "Floors", "Flooring", "woodfloor", "groundfloor"]
+)
+def test_dynamic_floor_checks_ignore_ceilings_walls_and_furniture(floor_name):
+    room = [
+        {"id": floor_name, "translate": (2, 0, -0.05), "scale": (2, 2, 0.05)},
+        {"id": "Floor_1_Ceiling", "translate": (2, 0, 2.95), "scale": (2, 2, 0.05)},
+        {"id": "Floor_1_Wall", "translate": (4.1, 0, 1.45), "scale": (0.1, 2, 1.45)},
+        {"id": "table_slab", "translate": (3.5, 0, 1.0), "scale": (1.5, 0.5, 0.05)},
+    ]
+
+    np.testing.assert_allclose(_human_position_bounds(room), [(0, 4), (-2, 2), (0, 2.9)])
+    overlay = _human_floor_overlay_data([[3, 0, 0.1], [3, 0, -0.01]], room)
+    assert [box["id"] for box in overlay["meta"]["floor_boxes"]] == [floor_name]
+    np.testing.assert_allclose(overlay["z"], [-0.01])
+
+
 def test_human_floor_check_does_not_flag_vertices_outside_the_floor():
     vertices = np.asarray([[50.0, 0.0, -1.2], [1.6, 0.0, -0.98]])
 
@@ -3240,7 +3236,7 @@ def test_manual_position_limits_follow_scene_without_clipping_file_motion(monkey
     scene_upload = next(
         widget
         for widget in tabs.select(pn.widgets.FileInput)
-        if widget.label == "Static environment scene (.xml, optional)"
+        if widget.label == "Static environment scene (.xml or .zip, optional)"
     )
     scene_xml = b"""<scene version="2.1.0">
         <shape type="cube" id="floor"><transform name="to_world">
@@ -3308,7 +3304,7 @@ def test_custom_scene_restore_keeps_position_until_its_bounds_are_loaded(monkeyp
         for component in application.header[0].select(pn.reactive.ReactiveHTML)
         if "loaded_uploads" in component.param
     )
-    storage.loaded_state = {
+    saved_state = {
         "schema_version": 2,
         "has_uploads": True,
         "dynamic_controls": {
@@ -3326,12 +3322,31 @@ def test_custom_scene_restore_keeps_position_until_its_bounds_are_loaded(monkeyp
             <scale x="0.1" y="3" z="6"/><translate x="14" y="20" z="4"/>
         </transform></shape>
     </scene>"""
-    storage.loaded_uploads = {
-        "scene_xml": {
-            "filename": "large-room.xml",
-            "payload": base64.b64encode(scene_xml).decode("ascii"),
+    restore_callback = next(
+        watcher.fn
+        for watcher in storage.param.watchers["loaded_uploads"]["value"]
+        if watcher.fn.__name__ == "restore_gui_uploads"
+    )
+
+    restore_session = next(
+        watcher.fn
+        for watcher in storage.param.watchers["loaded_state"]["value"]
+        if watcher.fn.__name__ == "restore_gui_session"
+    )
+
+    async def restore_and_wait_for_scene():
+        restore_session(SimpleNamespace(new=saved_state), page_ready=True)
+        uploads = {
+            "scene_xml": {
+                "filename": "large-room.xml",
+                "payload": base64.b64encode(scene_xml).decode("ascii"),
+            }
         }
-    }
+        x, y, z = _numeric_controls(tabs, "dynamic-position").values()
+        assert (x.value, y.value, z.value) == (10.0, 20.0, 5.0)
+        await restore_callback(SimpleNamespace(new=uploads), page_ready=True)
+
+    asyncio.run(restore_and_wait_for_scene())
     x, y, z = _numeric_controls(tabs, "dynamic-position").values()
     assert (x.value, y.value, z.value) == (10.0, 20.0, 5.0)
     assert [(widget.start, widget.end) for widget in (x, y, z)] == [
@@ -3421,6 +3436,48 @@ def test_human_room_playback_updates_floor_penetration_without_moving_camera(
     assert _update_human_room_scene_frame(figure, preview, frame_index=2, update_title=False)
     assert len(overlay.z) == 0
     assert "No floor penetration" in overlay.meta["floor_status"]
+
+
+def test_mesh_floor_playback_survives_panel_rendering_and_repeated_updates():
+    floor_vertices = np.asarray([[0, -2, -1], [4, -2, -1], [4, 2, -1], [0, 2, -1]])
+    floor = {
+        "id": "imported_floor",
+        "vertices": floor_vertices,
+        "faces": np.asarray([[0, 1, 2], [0, 2, 3]]),
+        "translate": np.asarray([2, 0, -1]),
+        "scale": np.asarray([2, 2, 0]),
+    }
+    vertices = np.asarray([[2, -0.1, -0.98], [2, 0.1, -0.98], [2, 0, 0.5]])
+    sequence = MeshSequence(
+        vertices=np.stack((vertices, vertices + [0.2, 0, -0.04], vertices + [0.4, 0, 0])),
+        faces=np.asarray([[0, 1, 2]], dtype=np.uint32),
+        times=np.asarray([0.0, 0.1, 0.2]),
+    )
+    preview = SimpleNamespace(
+        room_boxes=(floor,),
+        mesh_sequence=sequence,
+        scene_source_name="imported-room.zip",
+        source_name="moving.npz",
+    )
+    figure = _human_room_scene_figure(preview, go, frame_index=0, plot_template="plotly_dark")
+    pane = pn.pane.Plotly(figure)
+    pane.get_root(Document())
+    room_trace = figure.data[0]
+    camera = figure.layout.scene.camera.to_plotly_json()
+    for frame in (1, 2, 0, 1):
+        assert _update_human_room_scene_frame(figure, preview, frame_index=frame)
+        human = next(t for t in figure.data if t.name == "Human mesh")
+        overlay = next(t for t in figure.data if t.name == "Below-floor vertices")
+        np.testing.assert_allclose(human.x, sequence.vertices_at(sequence.times[frame])[:, 0])
+        assert len(overlay.z) == (2 if frame == 1 else 0)
+        assert figure.data[0] is room_trace
+        assert figure.layout.scene.camera.to_plotly_json() == camera
+        # A complete Panel redraw must not consume metadata needed by the next tick.
+        pane.param.trigger("object")
+    assert overlay.meta["floor_boxes"] == [
+        {"id": "imported_floor", "translate": [2.0, 0.0, -1.0], "scale": [2.0, 2.0, 0.0]}
+    ]
+    np.testing.assert_array_equal(floor["vertices"], floor_vertices)
 
 
 def test_human_room_playback_restyles_only_the_moving_mesh():
@@ -3943,7 +4000,7 @@ def test_angle_fft_defaults_to_target_centroid_and_compares_rt_po():
     ):
         mean = next(trace for trace in range_figure.data if trace.name == name)
         expected_mean = 10.0 * np.log10(np.maximum(power.mean(axis=-1), np.finfo(float).tiny))
-        expected_mean[expected_mean < -80.0] = np.nan
+        expected_mean[power.mean(axis=-1) <= 0.0] = np.nan
         np.testing.assert_allclose(mean.y, expected_mean, equal_nan=True)
     assert len(range_figure.data) == 2
     assert range_figure.layout.height == 330
@@ -4932,7 +4989,22 @@ def test_selecting_human_uses_internal_default_mesh():
     )
 
 
-def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
+@pytest.fixture
+def direct_scene_export(monkeypatch):
+    from bundle_prepare import scene
+
+    original = scene.merge_environment
+
+    def check(root, descriptor):
+        assert descriptor["schema_version"] == 3
+        assert "environment" not in descriptor
+        assert not (root / "environment.json").exists()
+        return original(root, descriptor)
+
+    monkeypatch.setattr(scene, "merge_environment", check)
+
+
+def test_gui_export_is_a_loadable_static_target_bundle(tmp_path, direct_scene_export):
     result = run_static_target_experiment(
         target_type="plate",
         yaw_deg=0.0,
@@ -4958,12 +5030,12 @@ def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
             "simulated_adc_po.npz",
             "target_mesh.npz",
             "target.obj",
-            "scene.xml",
+            "scene/scene.xml",
             "experiment_manifest.json",
         }.issubset(archive.namelist())
         # The target is indexed separately; the environment must not retain a
         # second copy that would be traced again during re-simulation.
-        assert b'type="obj"' not in archive.read("scene.xml")
+        assert b'type="obj"' not in archive.read("scene/scene.xml")
         sensor = json.loads(archive.read("sensor.json"))
         assert sensor["orientation_deg"] == [8.0, -3.0, 5.0]
         assert sensor["pattern_mode"] == "cosine"
@@ -4971,9 +5043,12 @@ def test_gui_export_is_a_loadable_static_target_bundle(tmp_path):
         assert sensor["tx_indices_zero_based"] == [1]
         assert sensor["rx_indices_zero_based"] == [0, 2]
         summary = json.loads(archive.read("bundle_summary.json"))
-        environment = json.loads(archive.read("environment.json"))
+        descriptor = json.loads(archive.read("bundle.json"))
+        environment = descriptor["scene"]["metadata"]
+        assert "environment.json" not in archive.namelist()
         assert summary["target_position_m"] == [2.0, -0.25, 0.5]
-        assert environment["target_anchor_m"] == [2.0, -0.25, 0.5]
+        assert descriptor["target"]["anchor_m"] == [2.0, -0.25, 0.5]
+        assert "target_anchor_m" not in environment
         with np.load(
             BytesIO(archive.read("solver_diagnostics.npz")),
             allow_pickle=False,
@@ -5024,7 +5099,7 @@ def test_prepared_room_export_preserves_rough_wall_scattering(preset):
     ) == pytest.approx(0.2)
 
 
-def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
+def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path, direct_scene_export):
     vertices = np.asarray(
         [
             [
@@ -5072,6 +5147,13 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         },
         scene_xml=custom_scene,
         scene_source_name="lab.xml",
+        motion_coordinate_settings={
+            "up_axis": "+z",
+            "forward_axis": "+x",
+            "handedness": "right",
+            "length_unit": "m",
+            "source_to_radar_matrix": np.eye(3).tolist(),
+        },
     )
     radar_parameters = {
         "position_m": [0.0, 0.0, 0.0],
@@ -5175,8 +5257,7 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
             "human_motion.npz",
             "amass_sequence.npz",
             "target.obj",
-            "scene.xml",
-            "environment.json",
+            "scene/scene.xml",
             "experiment_manifest.json",
             "experiment_manifest_hybrid_po.json",
             "experiment_manifest_rt.json",
@@ -5207,7 +5288,9 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         assert "primary_simulation_mode" not in descriptor
         assert descriptor["motion"] == {
             "evaluated_mesh": "human_motion.npz",
+            "coordinate_settings": preview.motion_coordinate_settings,
             "parameters": "amass_sequence.npz",
+            "placement": {"position_m": [1.5, 0.2, 0.1], "yaw_deg": 20.0},
             "time_window": {
                 "start_s": pytest.approx(1.0 / 30.0),
                 "end_s": pytest.approx(0.04),
@@ -5234,18 +5317,22 @@ def test_human_room_export_is_loadable_and_keeps_radar_at_origin(tmp_path):
         frames = json.loads(archive.read("frames.json"))
         assert "source_motion_frame_index" not in frames["frames"][0]
         assert frames["frames"][0]["motion_time_s"] == pytest.approx(1.0 / 30.0)
-        assert archive.read("scene.xml") == custom_scene
+        assert archive.read("scene/scene.xml") == custom_scene
         with np.load(
             BytesIO(archive.read("amass_sequence.npz")),
             allow_pickle=False,
         ) as motion:
             assert motion["poses"].shape == (2, 72)
-        environment = json.loads(archive.read("environment.json"))
+        descriptor = json.loads(archive.read("bundle.json"))
+        environment = descriptor["scene"]["metadata"]
+        assert "environment.json" not in archive.namelist()
         assert environment["scene_editable"] is False
-        assert environment["motion_mesh"] == "human_motion.npz"
-        assert environment["motion_parameters"] == "amass_sequence.npz"
-        assert environment["scene_source"] == "lab.xml"
-        assert environment["motion_time_window"] == {
+        assert descriptor["motion"]["evaluated_mesh"] == "human_motion.npz"
+        assert descriptor["motion"]["parameters"] == "amass_sequence.npz"
+        assert descriptor["provenance"]["scene"]["scene_source"] == "lab.xml"
+        assert descriptor["provenance"]["motion"]["source"] == "test_motion.npz"
+        assert "motion_coordinate_settings" not in descriptor["provenance"]["scene"]
+        assert descriptor["motion"]["time_window"] == {
             "start_s": pytest.approx(1.0 / 30.0),
             "end_s": pytest.approx(0.04),
         }
@@ -5329,8 +5416,10 @@ def test_saved_session_restore_waits_for_the_connected_page(monkeypatch):
 
     for callback in list(queued):
         queued.remove(callback)
-        callback()
-    assert tabs.active == 2
+        result = callback()
+        if inspect.isawaitable(result):
+            asyncio.run(result)
+    assert tabs.active == 1  # The removed comparison page lands on Dynamic Scenes.
     assert queued == []
 
 
@@ -5381,14 +5470,16 @@ def test_theme_switch_copies_live_dynamic_solvers_and_result_cache(monkeypatch):
     assert arguments["dynamic_po"].label == "PO"
     assert arguments["dynamic_hybrid_po"].label == "Hybrid PO"
     mounted_widgets = application.main[0].select(pn.widgets.Widget)
-    assert arguments["bundle_path_input"] in mounted_widgets
-    assert arguments["simulated_path_input"] in mounted_widgets
+    assert arguments["dynamic_po"] in mounted_widgets
+    assert "bundle_path_input" not in arguments
+    assert "simulated_path_input" not in arguments
+    assert "measurement_tabs" not in arguments
     for name in ("frame", "chirp", "channel"):
-        assert arguments[f"adc_{name}_selector"] in mounted_widgets
-        assert f"{name}: adc_{name}_selector.value" in script
+        assert f"adc_{name}_selector" not in arguments
     assert "...bridged" in script
     assert "session_bridge.data.saved_state" in script
     assert "schema_version: 2" in script
+    assert "top_page:" in script
     assert "dynamic_solvers: {" in script
     assert "rt: dynamic_rt.active" in script
     assert "po: dynamic_po.active" in script
@@ -5542,11 +5633,11 @@ def test_channel_profile_panels_preserve_each_channel_and_selected_frame():
         assert "xaxis2" not in figure.layout.to_plotly_json()
         for channel, trace in enumerate(figure.data):
             expected = 10 * np.log10(np.maximum(power[frame, :, channel], 1e-30))
-            expected[expected < -80] = np.nan
+            expected[power[frame, :, channel] <= 0.0] = np.nan
             np.testing.assert_allclose(trace.y, expected, equal_nan=True)
             assert not trace.connectgaps
     assert figures[0].layout.yaxis.range == figures[1].layout.yaxis.range
-    assert figures[0].layout.yaxis.range[0] == -80
+    assert figures[0].layout.yaxis.range[0] < -90
 
 
 def test_static_channel_panels_label_physical_pairs_in_stored_order():
@@ -5579,7 +5670,7 @@ def test_static_channel_panels_label_physical_pairs_in_stored_order():
     np.testing.assert_allclose(figures[1].data[2].y, 10 * np.log10(0.1 * power[:, 2]))
 
 
-def test_static_profile_restores_single_axes_with_mean_power_and_the_floor():
+def test_static_profile_preserves_weak_channel_means_on_single_axes():
     po = np.asarray([[1e-4, 1e-6], [1e-9, 0.0], [1e-8, 1e-8], [1e-3, 1e-5]])
     result = SimpleNamespace(
         ranges_m=np.arange(4),
@@ -5596,12 +5687,11 @@ def test_static_profile_restores_single_axes_with_mean_power_and_the_floor():
     assert figure.layout.height == 330
     po_traces = [trace for trace in figure.data if trace.name == "Physical optics (PO)"]
     expected_mean = 10.0 * np.log10(po.mean(axis=-1))
-    expected_mean[expected_mean < -80.0] = np.nan
     np.testing.assert_allclose(po_traces[0].y, expected_mean, equal_nan=True)
     assert len(po_traces) == 1
     assert po_traces[0].y[2] == pytest.approx(-80.0)
     assert not po_traces[0].connectgaps
-    assert figure.layout.yaxis.range[0] == -80.0
+    assert figure.layout.yaxis.range[0] < np.min(expected_mean - 10.0)
 
 
 def test_dynamic_profiles_overlay_component_channel_means_on_single_axes():
@@ -5623,7 +5713,7 @@ def test_dynamic_profiles_overlay_component_channel_means_on_single_axes():
     assert "xaxis2" not in figure.layout.to_plotly_json()
 
 
-def test_bundle_profiles_normalize_the_channel_mean_and_mask_the_floor():
+def test_bundle_profiles_normalize_the_channel_mean_and_preserve_weak_returns():
     channels = np.asarray([[1, 0.01], [1e-9, 0.0], [1e-8, 1e-5]])
     products = SimpleNamespace(
         channel_range_profile_power=channels,
@@ -5641,9 +5731,66 @@ def test_bundle_profiles_normalize_the_channel_mean_and_mask_the_floor():
     measured = [trace for trace in figure.data if trace.name == "Measured"]
     assert len(measured) == 1
     expected = 10 * np.log10(channels.mean(axis=-1) / channels.mean(axis=-1).max())
-    expected[expected < -80] = np.nan
     np.testing.assert_allclose(measured[0].y, expected, equal_nan=True)
-    assert figure.layout.yaxis.range == (-80.0, 0.0)
+    assert figure.layout.yaxis.range[0] < np.min(expected)
+    assert figure.layout.yaxis.range[1] == 0.0
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("plot_template", ["plotly_dark", "plotly_white"])
+def test_weak_profile_curves_are_complete_and_use_stable_axes_across_frames(
+    relative, plot_template
+):
+    power = np.array([[1e-4, 1e-12, 1e-5], [1e-8, 1e-20, 1e-9]])[:, :, None]
+    series = [
+        ("PO", "blue", np.arange(3), power),
+        ("Hybrid PO", "orange", np.arange(3), power * 1e-6),
+    ]
+    figures = [
+        gui_app_module._mean_range_profile_figure(
+            series,
+            go,
+            title="Range profile comparison",
+            plot_template=plot_template,
+            relative=relative,
+            frame_index=frame,
+        )
+        for frame in range(2)
+    ]
+    assert figures[0].layout.yaxis.range == figures[1].layout.yaxis.range
+    lower, upper = figures[0].layout.yaxis.range
+    for frame, figure in enumerate(figures):
+        for trace, (_, _, _, values) in zip(figure.data, series):
+            expected = 10.0 * np.log10(values[frame, :, 0])
+            if relative:
+                expected -= 10.0 * np.log10(values.max())
+            np.testing.assert_allclose(trace.y, expected)
+            assert np.all(np.isfinite(trace.y))
+            assert lower < expected.min()
+            assert upper >= expected.max()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_profile_gaps_only_mask_nonpositive_or_invalid_powers(relative):
+    power = np.array([1e-10, 1e-20, 0.0, -1.0, np.nan, np.inf])
+    with np.errstate(divide="raise", invalid="raise"):
+        db = gui_app_module._range_profile_db(power, relative=relative)
+    expected = np.array([-100.0, -200.0]) + (100.0 if relative else 0.0)
+    np.testing.assert_allclose(db[:2], expected)
+    assert np.all(np.isnan(db[2:]))
+    lower, upper = gui_app_module._range_profile_db_limits([db], relative=relative)
+    assert np.isfinite([lower, upper]).all()
+    assert lower < expected.min()
+    assert upper >= expected.max()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_empty_signal_profiles_keep_finite_display_limits(relative):
+    db = gui_app_module._range_profile_db(np.array([0.0, np.nan, np.inf]), relative=relative)
+    assert np.all(np.isnan(db))
+    lower, upper = gui_app_module._range_profile_db_limits([db], relative=relative)
+    assert np.isfinite([lower, upper]).all()
+    assert lower < upper
 
 
 def test_bundle_profile_frame_controls_show_one_frame_and_follow_adc_selection():
@@ -5652,7 +5799,7 @@ def test_bundle_profile_frame_controls_show_one_frame_and_follow_adc_selection()
     adc = np.repeat(loaded.primary_adc[:1], 2, axis=0)
     adc[1] *= 2
     products = compute_radar_products(adc, loaded.bundle.sensor_config.fmcw)
-    application = build_app()
+    application = _build_legacy_bundle_controller_app()
     tabs = application.main[0]
     load_button = next(
         button

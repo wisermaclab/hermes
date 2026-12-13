@@ -3,7 +3,9 @@
 
 """Workflow behavior can be tested without constructing the GUI."""
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -52,3 +54,42 @@ def test_upload_encoding_round_trips_without_widgets_or_a_document():
         1024,
     )
     assert workflow.decoded_upload(payload, (".npz",), 1024) == ("motion.npz", b"raw data")
+
+
+@pytest.mark.parametrize("tab,page", [(0, "static"), (1, "dynamic"), (2, None)])
+def test_apply_settings_reruns_only_simulation_workflows(tab, page):
+    rerun = AsyncMock()
+    context = ApplicationContext(
+        settings_dialog_state={"editing": False},
+        ignored_radar_events=set(),
+        persist_solver_settings=lambda: None,
+        template=SimpleNamespace(close_modal=lambda: None),
+        theme_button=SimpleNamespace(disabled=True),
+        gui_activity_state={"dynamic": False},
+        rerun_after_apply=SimpleNamespace(value=True),
+        tabs=SimpleNamespace(active=tab),
+        rerun_page=rerun,
+    )
+    asyncio.run(SettingsWorkflow(context).on_apply_solver_settings(None))
+    if page is None:
+        rerun.assert_not_awaited()
+    else:
+        rerun.assert_awaited_once_with(page)
+
+
+@pytest.mark.parametrize(
+    "saved, expected",
+    [
+        ({"top_tab": 0}, 0),
+        ({"top_tab": 1}, 1),
+        ({"top_tab": 2}, 1),
+        ({"top_tab": 3}, 2),
+        ({"top_tab": 2, "top_page": "scene_editor"}, 2),
+        ({"top_tab": 0, "top_page": "dynamic"}, 1),
+        ({"top_tab": "invalid"}, 0),
+    ],
+)
+def test_gui_navigation_migrates_old_tabs_and_prefers_page_names(saved, expected):
+    from mmWaveRadar.gui.app import _gui_navigation_index
+
+    assert _gui_navigation_index(saved) == expected

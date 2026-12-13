@@ -470,7 +470,7 @@ footer .wrap { padding-block: 24px 40px; font-size: 13px; color: var(--muted); }
     <h1>HERMES simulation tutorial</h1>
     <p class="lede">This tutorial covers scene configuration, radar and solver settings, simulation execution, and measurement bundle preparation. It provides workflows for the browser GUI, command-line tools and Python APIs, with guidance on reproducing runs and comparing simulations with measured ADC data.</p>
     <div class="meta">
-      <span class="pill">hermes-radar-sim 0.2.0</span>
+      <span class="pill">hermes-radar-sim 0.3.0</span>
       <span class="pill">import name <code>mmWaveRadar</code></span>
       <span class="pill">Commands run from the checkout root</span>
     </div>
@@ -547,7 +547,7 @@ footer .wrap { padding-block: 24px 40px; font-size: 13px; color: var(--muted); }
       <path class="d-line direct" d="M789 118 V306" marker-end="url(#ah)"/>
     </svg>
   </div>
-  <p class="small">The GUI has two more pages. <strong>Static Target</strong> uses the same experiment implementation as <code>simulate_static_target(settings)</code> to compare RT and PO on a plate, a trihedral corner or an uploaded mesh; it has no CLI. <strong>Bundle Comparison</strong> opens exported runs and measured bundles and runs no solver of its own unless you ask for a fresh simulation.</p>
+  <p class="small">The GUI also provides <strong>Static Target</strong>, which uses <code>simulate_static_target(settings)</code> to compare RT and PO on a plate, a trihedral corner or an uploaded mesh, and <strong>Scene Editor</strong>, for scene materials and radar placement. Advanced bundle validation and comparison use the CLI.</p>
 
   <h3>Example configuration across interfaces</h3>
   <p>These examples configure Hybrid PO and RT for the bundled walking motion from 3.00 s to 3.15 s, with 64 chirps per radar frame. The window contains three radar frames. Match the scene, human placement, radar configuration and solver settings across interfaces before comparing outputs; their defaults can differ (<a href="#defaults">default settings</a>).</p>
@@ -631,7 +631,7 @@ results = {
         <tr><td>Customize radar placement, materials, targets and hybrid components</td><td>Solver API, as in the notebooks</td><td><a href="../../demo/Hybrid-PO.ipynb"><code>demo/*.ipynb</code></a></td></tr>
         <tr><td>Evaluate FMCW synthesis, DSP and virtual-array geometry without a scene</td><td>Point-target notebook</td><td><a href="../../demo/Point-Targets.ipynb"><code>demo/Point-Targets.ipynb</code></a></td></tr>
         <tr><td>Compare simulated with measured ADC from a real radar</td><td>Validation CLI</td><td><code>python -m validation.cli</code></td></tr>
-        <tr><td>Reopen a saved run or measured bundle</td><td>GUI · Bundle Comparison</td><td><code>hermes-gui --bundle run.zip</code></td></tr>
+        <tr><td>Validate or compare a saved run or measured bundle</td><td>Validation CLI</td><td><code>mmwave-validation-benchmark --clip run.zip --out results/comparison</code></td></tr>
       </tbody>
     </table>
   </div>
@@ -827,7 +827,7 @@ hermes-gui --self-check   <span class="c"># reports optional packages and source
       Settings has three tabs. <em>Radar configuration</em> covers the TI board, active Tx/Rx, the Tx schedule, FMCW waveform and antenna pattern. <em>Solver settings</em> has six groups: MIMO array, Physical optics, PO temporal cadence, Ray tracing, RT temporal cadence, and Hybrid PO (coupling, calibration and image-source reflectors). <em>Motion coordinates</em> maps the source file's axes and units. Edits are staged until <strong>Apply</strong>; <strong>Apply &amp; rerun this page</strong> also starts the run.
     </li>
     <li><strong>Set up the scene on Dynamic Scenes › Motion and scene.</strong>
-      Click <strong>Load default motion</strong> for the bundled walk, or upload a motion NPZ. The default environment is <strong>Empty room</strong>; upload your own XML through <strong>Static environment scene (.xml, optional)</strong> (<a href="#scene">scene-file examples</a>). Set human position, yaw, radar orientation and <em>Diffuse (RT)</em>. Then choose the motion window with <strong>Start [s]</strong> and <strong>End [s]</strong>, in seconds after the motion's first pose. The page shows how many radar frames fit in the window.
+      Click <strong>Load default motion</strong> for the bundled walk, or upload a motion NPZ. The default environment is <strong>Empty room</strong>; upload your own XML through <strong>Static environment scene (.xml or .zip, optional)</strong> (<a href="#scene">scene-file examples</a>). Set human position, yaw, radar orientation and <em>Diffuse (RT)</em>. Then choose the motion window with <strong>Start [s]</strong> and <strong>End [s]</strong>, in seconds after the motion's first pose. The page shows how many radar frames fit in the window.
     </li>
     <li><strong>Select solvers and start the simulation.</strong>
       Select any combination of RT, PO and Hybrid PO, then click <strong>Start</strong>. <strong>Stop</strong> cancels at the next safe point between solver steps.
@@ -836,7 +836,7 @@ hermes-gui --self-check   <span class="c"># reports optional packages and source
       Range profile, range–time and range–Doppler pages show all selected solvers together. Hybrid PO adds a shared-scale plot of its four components. Run metadata lists runtime, path and facet counts, and the slowest stages. Per-frame RT path and PO facet overlays are available on request.
     </li>
     <li><strong>Export the simulation bundle.</strong>
-      The export is a HERMES bundle ZIP with each solver's ADC as <code>simulated_adc_&lt;solver&gt;.npz</code>, sensor and frame metadata, scene inputs and an <code>experiment_manifest_&lt;solver&gt;.json</code> for each solver. Reopen it with <code>hermes-gui --bundle run.zip</code>.
+      The export is a HERMES bundle ZIP with each solver's ADC as <code>simulated_adc_&lt;solver&gt;.npz</code>, sensor and frame metadata, scene inputs and an <code>experiment_manifest_&lt;solver&gt;.json</code> for each solver. Validate or compare it with <code>mmwave-validation-benchmark --clip run.zip --out results/comparison</code>.
     </li>
   </ol>
 
@@ -853,8 +853,9 @@ hermes-gui --self-check   <span class="c"># reports optional packages and source
   <p class="section-lede">The scene XML describes the static environment: floor, walls, other fixed geometry and their radio materials. Supply the human motion or target mesh separately.</p>
 
   <h3>GUI scene selection</h3>
-  <p>Open <strong>Dynamic Scenes → Motion and scene</strong> in the left controls, then choose an XML file with <strong>Static environment scene (.xml, optional)</strong>. An uploaded XML takes precedence over <strong>Prepared scene fallback</strong>. Clear the upload to use that preset again. Scene uploads are available for locally bound GUI sessions.</p>
-  <p>Without an upload, the GUI starts with <strong>Empty room</strong>: no furniture, a metal floor and plasterboard walls. The radar is at <code>(0, 0, 0)</code> m and the floor surface is at <code>z = −1.035</code> m, so the radar is 1035 mm above it. The standalone version is <a href="../../data/scenes/empty_room.xml"><code>data/scenes/empty_room.xml</code></a> (under <code>public/</code> in the full workspace). Upload an edited copy to use your changes. Editing the standalone XML does not change the built-in preset, which is generated from <code>tutorial_support.py</code>; changes to that Python module require restarting the GUI.</p>
+  <p>Open <strong>Dynamic Scenes → Motion and scene</strong> in the left controls, then choose an XML file with <strong>Static environment scene (.xml or .zip, optional)</strong>. An uploaded XML takes precedence over <strong>Prepared scene fallback</strong>. Clear the upload to use that preset again. Scene uploads are available for locally bound GUI sessions.</p>
+  <p>For Blender Mitsuba/Sionna exports with linked PLY meshes, upload a ZIP containing one XML and its <code>meshes/</code> directory. ASCII and binary PLY are supported; the preview applies each mesh’s XML <code>to_world</code> transform. The CLI also accepts the ZIP, or an XML path whose relative filenames resolve beside that XML. Exports contain <code>scene/scene.xml</code> and the referenced asset folders with relative paths. Use supported radio materials and world coordinates in metres. See <a href="../user_guide.md#blender-scenes">Blender scene import details</a> for limits and folder layout.</p>
+  <p>Without an upload, the GUI starts with <strong>Empty room</strong>: no furniture, a concrete floor and plasterboard walls. The radar is at <code>(0, 0, 0)</code> m and the floor surface is at <code>z = −1.035</code> m, so the radar is 1035 mm above it. The standalone version is <a href="../../data/scenes/empty_room.xml"><code>data/scenes/empty_room.xml</code></a> (under <code>public/</code> in the full workspace). Upload an edited copy to use your changes. Editing the standalone XML does not change the built-in preset, which is generated from <code>experiments/human_room.py</code> and <code>tutorial_support.py</code>; changes to those Python modules require restarting the GUI.</p>
   <p>For motion that already contains the subject's measured position, choose <strong>Human placement → Use motion-file coordinates</strong>. Coordinates are converted according to Settings → Motion coordinates. Choose <strong>Place manually</strong> to position the first pose's bounding-box centre yourself.</p>
 
   <h3>CLI and JSON scene configuration</h3>
@@ -1365,9 +1366,10 @@ python -m validation.cli \
   </div>
   <p class="small">The manifest records the motion file name. Supply local paths for <code>human_motion</code> and, when required, <code>smpl_model_dir</code>.</p>
 
-  <h3>CLI → GUI</h3>
-  <div class="codeblock"><div class="codehead"><span>shell</span></div><pre><code>hermes-gui --bundle results/walk-3f.zip</code></pre></div>
-  <p>The bundle opens in Bundle Comparison with every solver it contains.</p>
+  <h3>Validate an exported bundle</h3>
+  <div class="codeblock"><div class="codehead"><span>shell</span></div><pre><code>mmwave-validation-benchmark --clip results/walk-3f.zip \
+  --out results/walk-3f-validation</code></pre></div>
+  <p>The CLI validates the bundle and compares its primary ADC with fresh simulations. Use <code>--simulated-adc candidate.npz</code> to compare saved ADC instead.</p>
 
   <h3>CLI ↔ Python</h3>
   <p>The JSON keys are the keyword arguments of <code>run_human_room_experiment()</code>. Load a configuration with the <a href="#python">Python compatibility example</a>. To go the other way, write your keyword arguments to a JSON file, add <code>"schema_version": 3</code>, <code>"solvers"</code> and <code>"output"</code>, and run <code>--dry-run</code> to check it.</p>
@@ -1416,7 +1418,7 @@ python -m validation.cli \
 
 <footer>
   <div class="wrap">
-    HERMES simulation tutorial for hermes-radar-sim 0.2.0 · documentation licensed under CC BY-NC 4.0 · see also the <a href="../../README.md">README</a>, <a href="../../demo/README.md">demo guide</a> and <a href="../api/index.html">API reference</a>.
+    HERMES simulation tutorial for hermes-radar-sim 0.3.0 · documentation licensed under CC BY-NC 4.0 · see also the <a href="../../README.md">README</a>, <a href="../../demo/README.md">demo guide</a> and <a href="../api/index.html">API reference</a>.
   </div>
 </footer>
 </main>

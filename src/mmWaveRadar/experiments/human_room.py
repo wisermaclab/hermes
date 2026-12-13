@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import time
 from typing import Callable, Mapping
-import xml.etree.ElementTree as ET
 
 import numpy as np
 
@@ -66,6 +65,7 @@ from ..tutorial_support import (
     prepared_room_scene_xml_for_boxes,
 )
 from ..simulation.subarray import local_array_groups
+from ..scene_io import load_scene_xml as _load_scene_source
 from ..naming import (
     SOLVERS,
     reject_removed_arguments,
@@ -720,31 +720,8 @@ def load_scene_xml(
     *,
     filename: str | None = None,
 ) -> tuple[bytes, str]:
-    """Load and minimally validate a UTF-8 Sionna/Mitsuba scene document."""
-
-    inferred_name = filename
-    if inferred_name is None and isinstance(source, (str, Path)):
-        inferred_name = Path(source).name
-    if Path(inferred_name or "scene.xml").suffix.casefold() != ".xml":
-        raise ValueError("dynamic scene must be an .xml file")
-    if isinstance(source, (str, Path)):
-        path = Path(source)
-        if path.stat().st_size > _MAX_SCENE_XML_BYTES:
-            raise ValueError("scene XML exceeds the 8 MiB size limit")
-        payload = path.read_bytes()
-    elif isinstance(source, BytesIO):
-        payload = source.getvalue()
-    else:
-        payload = bytes(source)
-    if len(payload) > _MAX_SCENE_XML_BYTES:
-        raise ValueError("scene XML exceeds the 8 MiB size limit")
-    try:
-        root = ET.fromstring(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ET.ParseError) as exc:
-        raise ValueError("scene XML must be well-formed UTF-8") from exc
-    if root.tag.rsplit("}", maxsplit=1)[-1] != "scene":
-        raise ValueError("scene XML root element must be <scene>")
-    return payload, Path(inferred_name or "scene.xml").name
+    """Load XML or an XML/assets ZIP, resolving filenames beside the source XML."""
+    return _load_scene_source(source, filename=filename, max_xml_bytes=_MAX_SCENE_XML_BYTES)
 
 
 def prepared_room_boxes(
@@ -764,6 +741,12 @@ def prepared_room_boxes(
         }:
             continue
         box = dict(source_box)
+        if room_preset == "empty_room" and box["id"] == "floor":
+            box.update(
+                material_id="mat-concrete",
+                material="concrete",
+                material_display="Concrete",
+            )
         translation = np.asarray(box["translate"], dtype=float)
         translation[2] -= _ROOM_RADAR_HEIGHT_M[room_preset]
         box["translate"] = tuple(float(value) for value in translation)
@@ -862,6 +845,7 @@ def prepare_human_room_preview(
 def _radar(
     board_model: str,
     *,
+    position_m=(0.0, 0.0, 0.0),
     orientation_deg,
     antenna_pattern_mode: str,
     cosine_3db_beamwidth_deg: float,
@@ -881,6 +865,7 @@ def _radar(
 ) -> RadarSensor:
     return build_radar(
         RadarSettings(
+            position_m=position_m,
             board_model=board_model,
             antenna_pattern_mode=antenna_pattern_mode,
             cosine_3db_beamwidth_deg=cosine_3db_beamwidth_deg,
@@ -955,6 +940,7 @@ def run_human_room_diagnostics(
     solver_parameters = dict(result.manifest.solver.parameters)
     radar = _radar(
         result.manifest.radar.board_model,
+        position_m=radar_parameters.get("position_m", (0.0, 0.0, 0.0)),
         orientation_deg=radar_parameters.get("orientation_deg", (0.0, 0.0, 0.0)),
         antenna_pattern_mode=str(radar_parameters.get("antenna_pattern_mode", "cosine")),
         cosine_3db_beamwidth_deg=float(radar_parameters.get("cosine_3db_beamwidth_deg", 60.0)),
@@ -1134,6 +1120,7 @@ def run_human_room_experiment(
     motion_source_handedness: str = "right",
     motion_source_length_unit: str = "m",
     radar_orientation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    radar_position_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
     board_model: str = "IWR6843AOPEVM",
     carrier_frequency_hz: float = 60e9,
     slope_hz_per_s: float = 68e12,
@@ -1175,6 +1162,7 @@ def run_human_room_experiment(
     po_adaptive_visibility_sampling: bool = POConfig().po_adaptive_visibility_sampling,
     po_adaptive_visibility_edge_margin: float = POConfig().po_adaptive_visibility_edge_margin,
     po_integration_mode: str = "parent_face_adaptive_analytic",
+    po_wideband_integration: bool = POConfig().po_wideband_integration,
     po_quadrature_phase_span_scale_rad: float | None = None,
     po_curvature_error_rad: float = 0.005,
     po_quadrature_max_refinement_depth: int = 3,
@@ -1223,6 +1211,7 @@ def run_human_room_experiment(
                 room_preset=room_preset, scene_xml=scene_xml, scene_xml_filename=scene_xml_filename
             ),
             radar=RadarSettings(
+                position_m=radar_position_m,
                 orientation_deg=radar_orientation_deg,
                 board_model=board_model,
                 carrier_frequency_hz=carrier_frequency_hz,
@@ -1269,6 +1258,7 @@ def run_human_room_experiment(
                     po_adaptive_visibility_sampling=po_adaptive_visibility_sampling,
                     po_adaptive_visibility_edge_margin=po_adaptive_visibility_edge_margin,
                     po_integration_mode=po_integration_mode,
+                    po_wideband_integration=po_wideband_integration,
                     po_quadrature_phase_span_scale_rad=po_quadrature_phase_span_scale_rad,
                     po_curvature_error_rad=po_curvature_error_rad,
                     po_quadrature_max_refinement_depth=po_quadrature_max_refinement_depth,
@@ -1410,6 +1400,7 @@ class _HumanRoomRun:
         )
         self.radar = _radar(
             self.board_model,
+            position_m=self.settings.radar.position_m,
             orientation_deg=self.radar_orientation_deg,
             antenna_pattern_mode=self.antenna_pattern_mode,
             cosine_3db_beamwidth_deg=self.cosine_3db_beamwidth_deg,
@@ -1506,6 +1497,7 @@ class _HumanRoomRun:
             po_adaptive_visibility_sampling=self.settings.solver.po.po_adaptive_visibility_sampling,
             po_adaptive_visibility_edge_margin=self.settings.solver.po.po_adaptive_visibility_edge_margin,
             po_integration_mode=self.po_integration_mode,
+            po_wideband_integration=self.settings.solver.po.po_wideband_integration,
             po_quadrature_phase_span_scale_rad=(
                 self.settings.solver.po.po_quadrature_phase_span_scale_rad
             ),
@@ -1662,8 +1654,10 @@ class _HumanRoomRun:
                     "scene_editable": False,
                     "scene_source": self.preview.scene_source_name,
                     "custom_scene_xml": self.preview.scene_xml is not None,
-                    "coordinate_frame": "radar_relative",
-                    "radar_position_m": [0.0, 0.0, 0.0],
+                    "coordinate_frame": (
+                        "world" if any(self.radar.position) else "radar_relative"
+                    ),
+                    "radar_position_m": list(map(float, self.radar.position)),
                     "human_motion_source": self.preview.source_name,
                     "human_motion_format": (
                         "amass_like"
@@ -1685,7 +1679,7 @@ class _HumanRoomRun:
                 board_model=self.board_model,
                 profile="gui_human_room",
                 parameters={
-                    "position_m": [0.0, 0.0, 0.0],
+                    "position_m": list(map(float, self.radar.position)),
                     "orientation_deg": list(map(float, self.radar_orientation_deg)),
                     "carrier_frequency_hz": float(self.radar.fmcw.carrier_frequency),
                     "slope_hz_per_s": float(self.radar.fmcw.slope),
@@ -1739,6 +1733,7 @@ class _HumanRoomRun:
                     "po_visibility_fade_frames": int(self.po_visibility_fade_frames),
                     "po_visibility_samples_per_face": int(self.po_visibility_samples_per_face),
                     "po_integration_mode": self.po_integration_mode,
+                    "po_wideband_integration": self.human_po.po_wideband_integration,
                     "po_curvature_error_rad": float(self.po_curvature_error_rad),
                     "po_quadrature_phase_span_scale_rad": (
                         self.human_po.effective_po_phase_span_scale_rad

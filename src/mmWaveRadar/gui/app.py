@@ -30,6 +30,7 @@ import zipfile
 import numpy as np
 
 from bundle_prepare.paths import portable_relative_path
+from bundle_prepare.scene_assets import count_obj_geometry
 from bundle_prepare import BundleWriter
 from bundle_prepare.safe_npz import (
     GUI_NPZ_LIMITS,
@@ -89,7 +90,18 @@ from ..simulation import (
 from ..simulation.physical_optics import default_phase_span_scale_rad
 from ..radar.adc import if_cutoff_hz
 from ..targets import MeshSequence
+from ..scene_placement import _geometry_mesh, _is_floor_name
 from ..tutorial_support import prepared_room_scene_xml_for_boxes
+from ..scene_io import (
+    _object_shapes,
+    _tag,
+    add_portable_scene,
+    MAX_SCENE_XML_BYTES,
+    MAX_SCENE_ZIP_BYTES,
+    validate_scene_export,
+    load_scene_xml as _load_scene_upload,
+    scene_preview_meshes as _scene_preview_meshes,
+)
 
 _APP_CSS = """
 :root {
@@ -529,7 +541,7 @@ _MAX_DROPPED_TOTAL_BYTES = 512 * _MIB
 _MAX_STATIC_MESH_UPLOAD_BYTES = 64 * _MIB
 _MAX_MOTION_UPLOAD_BYTES = 128 * _MIB
 _MAX_SCENE_XML_UPLOAD_BYTES = 2 * _MIB
-_MAX_GUI_OBJ_LINE_BYTES = 4 * _MIB
+_MAX_SCENE_ZIP_UPLOAD_BYTES = MAX_SCENE_ZIP_BYTES
 _MAX_GUI_OBJ_VERTICES = 2_000_000
 _MAX_GUI_OBJ_TRIANGLES = 4_000_000
 
@@ -582,24 +594,12 @@ def _preflight_gui_mesh_npz(payload: bytes) -> None:
 def _preflight_gui_mesh_obj(payload: bytes) -> None:
     """Bound OBJ expansion before a browser-provided mesh is parsed."""
 
-    vertices = 0
-    triangles = 0
-    for line_number, raw_line in enumerate(BytesIO(payload), start=1):
-        if len(raw_line) > _MAX_GUI_OBJ_LINE_BYTES:
-            raise ValueError(f"OBJ line {line_number} exceeds the 4 MiB line-size limit")
-        parts = raw_line.strip().split()
-        if not parts or parts[0].startswith(b"#"):
-            continue
-        if parts[0] == b"v":
-            vertices += 1
-            if vertices > _MAX_GUI_OBJ_VERTICES:
-                raise ValueError("human mesh OBJ exceeds the 2,000,000-vertex limit")
-        elif parts[0] == b"f":
-            if len(parts) < 4:
-                raise ValueError(f"invalid OBJ geometry at line {line_number}")
-            triangles += len(parts) - 3
-            if triangles > _MAX_GUI_OBJ_TRIANGLES:
-                raise ValueError("human mesh OBJ exceeds the 4,000,000-triangle limit")
+    count_obj_geometry(
+        BytesIO(payload),
+        label="Human mesh OBJ",
+        max_vertices=_MAX_GUI_OBJ_VERTICES,
+        max_triangles=_MAX_GUI_OBJ_TRIANGLES,
+    )
 
 
 def _preflight_gui_motion_npz(payload: bytes) -> None:
@@ -1006,6 +1006,7 @@ _IMAGE_SOURCE_SELECTION_VERSION = 1
 _GUI_SESSION_STORAGE_KEY = "hermes.gui-session.v1"
 _GUI_SESSION_DB_NAME = "hermes-gui-session-v1"
 _GUI_SESSION_DB_STORE = "uploads"
+_GUI_PAGE_IDS = ("static", "dynamic", "scene_editor")
 _THEME_COMPARISON_CACHE_MAX_ENTRIES = 4
 _THEME_COMPARISON_CACHE: OrderedDict[str, dict[str, object]] = OrderedDict()
 _THEME_COMPARISON_CACHE_LOCK = threading.Lock()
@@ -1053,6 +1054,8 @@ _SOLVER_SETTINGS_DEFAULTS.update(
         if name in _SOLVER_SETTINGS_DEFAULTS and parameter.default is not None
     }
 )
+# The GUI and its headless runner expose wideband integration as an opt-in.
+_SOLVER_SETTINGS_DEFAULTS["po_wideband_integration"] = False
 _RADAR_ACTIVE_ANTENNA_DEFAULTS = {
     "MMWCAS_RF_EVM": {
         "tx": (0, 1, 2, 9),
@@ -1105,7 +1108,11 @@ _SOLVER_SETTINGS_CHOICES = {
     "rt_human_bounces": RT_HUMAN_BOUNCES,
     "hybrid_calibration": HYBRID_CALIBRATIONS,
 }
-_SOLVER_SETTINGS_BOOLEANS = ("hybrid_coupling", "po_adaptive_visibility_sampling")
+_SOLVER_SETTINGS_BOOLEANS = (
+    "hybrid_coupling",
+    "po_adaptive_visibility_sampling",
+    "po_wideband_integration",
+)
 # Free-text antenna groups such as "0-1; 2"; empty means one group.
 _SOLVER_SETTINGS_GROUP_TEXT = ("array_tx_groups", "array_rx_groups")
 
@@ -1963,12 +1970,16 @@ def _get_theme_comparison(
         return payload
 
 
-def _cache_theme_gui_results(**results: object) -> str:
+def _cache_theme_gui_results(
+    *, cache_key: str | None = None, owner: object = None, **results: object
+) -> str:
     """Retain completed static/dynamic results across one theme reload."""
 
-    key = secrets.token_urlsafe(24)
     with _THEME_GUI_RESULT_CACHE_LOCK:
-        _THEME_GUI_RESULT_CACHE[key] = dict(results)
+        existing = _THEME_GUI_RESULT_CACHE.get(cache_key)
+        reusable = owner is not None and existing is not None and existing.get("_owner") is owner
+        key = cache_key if reusable else secrets.token_urlsafe(24)
+        _THEME_GUI_RESULT_CACHE[key] = {**results, "_owner": owner}
         _THEME_GUI_RESULT_CACHE.move_to_end(key)
         while len(_THEME_GUI_RESULT_CACHE) > _THEME_GUI_RESULT_CACHE_MAX_ENTRIES:
             _THEME_GUI_RESULT_CACHE.popitem(last=False)
@@ -2163,6 +2174,30 @@ def _profile_channels(values, fallback) -> np.ndarray:
     return power[:, None] if power.ndim == 1 else power
 
 
+def _range_profile_db(power, *, relative: bool = False) -> np.ndarray:
+    """Keep weak finite returns; only missing or nonpositive powers break lines."""
+    power = np.asarray(power, dtype=float)
+    valid = (power > 0.0) & np.isfinite(power)
+    db = np.where(valid, 10.0 * np.log10(np.where(valid, power, 1.0)), np.nan)
+    if relative:
+        reference = float(np.max(np.where(valid, power, 0.0), initial=0.0))
+        if reference > 0.0:
+            db -= 10.0 * np.log10(reference)
+    return db
+
+
+def _range_profile_db_limits(series, *, relative: bool = False) -> tuple[float, float]:
+    """Fit finite profile values across every solver and frame on shared axes."""
+    lower, upper = -80.0, 0.0 if relative else -70.0
+    for db in series:
+        finite = np.asarray(db)[np.isfinite(db)]
+        if finite.size:
+            lower = min(lower, float(5.0 * np.floor((finite.min() - 3.0) / 5.0)))
+            if not relative:
+                upper = max(upper, float(5.0 * np.ceil((finite.max() + 3.0) / 5.0)))
+    return lower, upper
+
+
 def _mean_range_profile_figure(
     series,
     go,
@@ -2176,18 +2211,13 @@ def _mean_range_profile_figure(
     """Overlay channel-mean power for one frame on the original single axes."""
 
     figure = go.Figure()
-    peak_db = -80.0
+    all_db = []
     for label, color, ranges, power in series:
         mean_power = power.mean(axis=-1)
-        reference = max(float(np.max(mean_power)), np.finfo(float).tiny)
-        # Keep one scale across frames while displaying only the selected one.
-        peak_db = max(peak_db, 0.0 if relative else 10.0 * np.log10(reference))
+        db = _range_profile_db(mean_power, relative=relative)
+        all_db.append(db)
         if mean_power.ndim == 2:
-            mean_power = mean_power[int(frame_index)]
-        db = _absolute_power_db(mean_power)
-        if relative:
-            db -= 10.0 * np.log10(reference)
-        db = np.where((mean_power > 0.0) & np.isfinite(db) & (db >= -80.0), db, np.nan)
+            db = db[int(frame_index)]
         figure.add_trace(
             go.Scatter(
                 x=ranges,
@@ -2202,12 +2232,11 @@ def _mean_range_profile_figure(
                 ),
             )
         )
-    upper_db = 0.0 if relative else max(-70.0, 5.0 * np.ceil((peak_db + 3.0) / 5.0))
     figure.update_layout(
         title=title,
         xaxis_title="Range [m]",
         yaxis_title="Relative power [dB]" if relative else "Power [dB, simulator units]",
-        yaxis_range=[-80.0, upper_db],
+        yaxis_range=_range_profile_db_limits(all_db, relative=relative),
         height=height,
         margin={"l": 60, "r": 20, "t": 52, "b": 55},
     )
@@ -2248,20 +2277,17 @@ def _channel_range_profile_figure(
     from plotly.colors import qualitative
 
     power = np.asarray(power, dtype=float)
-    peak = float(np.max(np.where(np.isfinite(power), power, 0.0)))
-    upper_db = max(-70.0, 5.0 * np.ceil((10 * np.log10(max(peak, 1e-30)) + 3.0) / 5.0))
+    db = _range_profile_db(power)
+    db_limits = _range_profile_db_limits([db])
     if power.ndim == 3:
-        power = power[int(frame_index)]
+        db = db[int(frame_index)]
     figure = go.Figure()
     colors = qualitative.Light24 if plot_template == "plotly_dark" else qualitative.Dark24
     for channel, label in enumerate(labels):
-        values = power[:, channel]
-        db = _absolute_power_db(values)
-        db = np.where((values > 0.0) & np.isfinite(db) & (db >= -80.0), db, np.nan)
         figure.add_trace(
             go.Scatter(
                 x=ranges_m,
-                y=db,
+                y=db[:, channel],
                 name=label,
                 mode="lines",
                 connectgaps=False,
@@ -2275,7 +2301,7 @@ def _channel_range_profile_figure(
         title=title,
         xaxis_title="Range [m]",
         yaxis_title="Power [dB, simulator units]",
-        yaxis_range=[-80.0, upper_db],
+        yaxis_range=db_limits,
         height=420,
         legend={"title": "Channel"},
         margin={"l": 60, "r": 20, "t": 52, "b": 55},
@@ -2703,45 +2729,6 @@ def _physics_scene_figure(result, go, *, plot_template: str):
     return _style_figure(figure, plot_template=plot_template)
 
 
-def _box_mesh(center, half_extent):
-    """Return vertices and triangular faces for one axis-aligned room box."""
-
-    center = np.asarray(center, dtype=float)
-    half_extent = np.asarray(half_extent, dtype=float)
-    signs = np.asarray(
-        [
-            (-1, -1, -1),
-            (1, -1, -1),
-            (1, 1, -1),
-            (-1, 1, -1),
-            (-1, -1, 1),
-            (1, -1, 1),
-            (1, 1, 1),
-            (-1, 1, 1),
-        ],
-        dtype=float,
-    )
-    vertices = center[None, :] + signs * half_extent[None, :]
-    faces = np.asarray(
-        [
-            (0, 1, 2),
-            (0, 2, 3),
-            (4, 6, 5),
-            (4, 7, 6),
-            (0, 4, 5),
-            (0, 5, 1),
-            (1, 5, 6),
-            (1, 6, 2),
-            (2, 6, 7),
-            (2, 7, 3),
-            (3, 7, 4),
-            (3, 4, 0),
-        ],
-        dtype=np.int64,
-    )
-    return vertices, faces
-
-
 def _motion_source_interval_s(times_s: np.ndarray) -> float | None:
     """Return the robust positive interval of a motion timeline."""
 
@@ -2827,7 +2814,7 @@ def _human_position_bounds(room_boxes) -> tuple[tuple[float | None, float | None
     half_sizes = np.abs(np.asarray([box["scale"] for box in room_boxes], dtype=float))
     lower = np.min(centers - half_sizes, axis=0).tolist()
     upper = np.max(centers + half_sizes, axis=0).tolist()
-    floors = [box for box in room_boxes if "floor" in str(box["id"]).lower()]
+    floors = [box for box in room_boxes if _is_floor_name(box["id"])]
     if floors:
         floor_centers = np.asarray([box["translate"] for box in floors], dtype=float)
         floor_sizes = np.abs(np.asarray([box["scale"] for box in floors], dtype=float))
@@ -2855,7 +2842,18 @@ def _human_floor_overlay_data(vertices, room_boxes) -> dict:
 
     vertices = np.asarray(vertices, dtype=float)
     clearance = np.full(len(vertices), np.nan, dtype=float)
-    floor_boxes = [box for box in room_boxes if "floor" in str(box["id"]).lower()]
+    # Panel extracts nested NumPy arrays from Plotly metadata in place. Keep
+    # only plain floor bounds here so rendering cannot consume the data needed
+    # by the next playback frame, or resend entire imported meshes each tick.
+    floor_boxes = [
+        {
+            "id": str(box["id"]),
+            "translate": np.asarray(box["translate"], dtype=float).tolist(),
+            "scale": np.asarray(box["scale"], dtype=float).tolist(),
+        }
+        for box in room_boxes
+        if _is_floor_name(box["id"])
+    ]
     for box in floor_boxes:
         center = np.asarray(box["translate"], dtype=float)
         half_size = np.abs(np.asarray(box["scale"], dtype=float))
@@ -2930,11 +2928,7 @@ def _update_human_room_scene_frame(
     # A data-only restyle leaves Plotly's active 3-D camera gesture alone.
     # Sending a layout update on every player tick cancels orbit/zoom drags in
     # the browser, so the title is refreshed only for non-playing changes.
-    updates = {
-        "x": [vertices[:, 0]],
-        "y": [vertices[:, 1]],
-        "z": [vertices[:, 2]],
-    }
+    updates = {"x": [vertices[:, 0]], "y": [vertices[:, 1]], "z": [vertices[:, 2]]}
     trace_indices = [trace_index]
     for index, overlay in enumerate(figure.data):
         if overlay.name == "Below-floor vertices":
@@ -3042,12 +3036,13 @@ def _human_room_scene_figure(
     frame_index: int,
     motion_time_s: float | None = None,
     radar_orientation_deg=(0.0, 0.0, 0.0),
+    radar_position_m=(0.0, 0.0, 0.0),
     room_boxes_override=None,
     diagnostics=None,
     title_override: str | None = None,
     plot_template: str,
 ):
-    """Render the prepared room, selected motion frame, and fixed radar."""
+    """Render the prepared room, selected motion frame, and placed radar."""
 
     palette = _plot_theme_tokens(plot_template)
     figure = go.Figure()
@@ -3058,7 +3053,7 @@ def _human_room_scene_figure(
     else:
         room_boxes = prepared_room_boxes("empty_room")
     if preview is not None and getattr(preview, "scene_xml", None) is not None:
-        room_boxes = _scene_xml_boxes(preview.scene_xml)
+        room_boxes = _scene_preview_geometry(preview.scene_xml)
     room_palette = {
         "floor": "#5d7083",
         "back_wall": "#74879a",
@@ -3069,7 +3064,7 @@ def _human_room_scene_figure(
         "wardrobe": "#795c44",
     }
     for box in room_boxes:
-        vertices, faces = _box_mesh(box["translate"], box["scale"])
+        vertices, faces = _geometry_mesh(box)
         object_name = str(box["id"]).replace("_", " ").title()
         material_name = str(box.get("material_display", box.get("material", "Unspecified")))
         figure.add_trace(
@@ -3082,7 +3077,9 @@ def _human_room_scene_figure(
                 k=faces[:, 2],
                 color=room_palette.get(str(box["id"]), "#74879a"),
                 opacity=(
-                    0.18 if "wall" in str(box["id"]) or "floor" in str(box["id"]).lower() else 0.45
+                    0.18
+                    if any(word in str(box["id"]).casefold() for word in ("wall", "floor"))
+                    else 0.45
                 ),
                 flatshading=True,
                 name=object_name,
@@ -3182,19 +3179,20 @@ def _human_room_scene_figure(
             -np.sin(pitch),
         )
     )
-    endpoint = 0.55 * direction
+    radar_position = np.asarray(radar_position_m, dtype=float)
+    endpoint = radar_position + 0.55 * direction
     figure.add_trace(
         go.Scatter3d(
-            x=[0.0],
-            y=[0.0],
-            z=[0.0],
+            x=[radar_position[0]],
+            y=[radar_position[1]],
+            z=[radar_position[2]],
             mode="markers+text",
             marker={
                 "size": 7,
                 "color": palette["radar_green"],
                 "symbol": "diamond",
             },
-            text=["Radar (0, 0, 0)"],
+            text=["Radar (" + ", ".join(f"{v:g}" for v in radar_position) + ")"],
             textfont={"color": palette["foreground"]},
             textposition="top center",
             name="Radar",
@@ -3203,9 +3201,9 @@ def _human_room_scene_figure(
     )
     figure.add_trace(
         go.Scatter3d(
-            x=[0.0, endpoint[0]],
-            y=[0.0, endpoint[1]],
-            z=[0.0, endpoint[2]],
+            x=[radar_position[0], endpoint[0]],
+            y=[radar_position[1], endpoint[1]],
+            z=[radar_position[2], endpoint[2]],
             mode="lines",
             line={"width": 6, "color": palette["radar_green"]},
             name="Radar boresight",
@@ -3222,7 +3220,9 @@ def _human_room_scene_figure(
         translate = np.asarray(box["translate"], dtype=float)
         scale = np.asarray(box["scale"], dtype=float)
         bounds.extend((translate - scale, translate + scale))
-    bounds.extend((np.zeros(3, dtype=float), endpoint))
+    # Keep room bounds stable for interior moves, expanding for a radar or
+    # boresight outside the room so unconstrained placements remain visible.
+    bounds.extend((radar_position, endpoint))
     if human_vertices is not None and human_vertices.size:
         bounds.extend(
             (
@@ -3265,7 +3265,17 @@ def _human_room_scene_figure(
         height=570,
         showlegend=diagnostics is not None,
     )
-    return _style_figure(figure, plot_template=plot_template)
+    figure = _style_figure(figure, plot_template=plot_template)
+    # Keep the room scale fixed when the radar or its handles leave the room.
+    extents = upper - lower
+    aspect = extents / np.cbrt(np.prod(extents))
+    figure.layout.scene.update(
+        aspectmode="manual",
+        aspectratio=dict(zip("xyz", map(float, aspect))),
+    )
+    for axis in "xyz":
+        getattr(figure.layout.scene, f"{axis}axis").title = f"Room {axis.upper()} [m]"
+    return figure
 
 
 def _solver_diagnostics_scene_figure(
@@ -3881,30 +3891,44 @@ def _bundle_scene_path(bundle) -> Path | None:
 
 
 def _bundle_scene_boxes(scene_path: Path | None) -> tuple[dict, ...]:
-    """Extract lightweight cube geometry from a Mitsuba scene document."""
+    """Preview the room cubes even when its mesh assets cannot be loaded."""
 
     if scene_path is None:
         return ()
     try:
-        if scene_path.stat().st_size > _MAX_SCENE_XML_UPLOAD_BYTES:
-            return ()
-        return _scene_xml_boxes(scene_path.read_bytes())
+        with scene_path.open("rb") as handle:
+            payload = handle.read(MAX_SCENE_XML_BYTES + 1)
     except OSError:
         return ()
+    if len(payload) > MAX_SCENE_XML_BYTES:
+        return ()
+    boxes = _scene_xml_boxes(payload)
+    try:
+        scene_xml, _ = load_scene_xml(scene_path)
+        return boxes + _scene_preview_meshes(scene_xml)
+    except (ImportError, OSError, TypeError, ValueError, RuntimeError):
+        return boxes
+
+
+def _scene_preview_geometry(scene_xml: bytes, *, cancel_check=None) -> tuple[dict, ...]:
+    """Combine primitive room boxes with transformed PLY/OBJ triangle meshes."""
+    return _scene_xml_boxes(scene_xml) + _scene_preview_meshes(
+        scene_xml, cancel_check=cancel_check
+    )
 
 
 def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
     """Extract axis-aligned cubes for the room preview and floor check."""
 
-    if len(scene_xml) > _MAX_SCENE_XML_UPLOAD_BYTES:
+    # Cube transforms do not require runtime filenames. Check the original
+    # XML size before path expansion adds the temporary asset directory.
+    scene_xml = getattr(scene_xml, "portable_xml", scene_xml)
+    if len(scene_xml) > MAX_SCENE_XML_BYTES:
         return ()
     try:
         root = ET.fromstring(scene_xml)
     except ET.ParseError:
         return ()
-
-    def local_name(element) -> str:
-        return str(element.tag).rsplit("}", maxsplit=1)[-1]
 
     def vector(element, default) -> np.ndarray:
         if "value" in element.attrib:
@@ -3920,12 +3944,12 @@ def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
 
     material_types = {}
     for material in root.iter():
-        if local_name(material) != "bsdf" or not material.attrib.get("id"):
+        if _tag(material) != "bsdf" or not material.attrib.get("id"):
             continue
         material_type = str(material.attrib.get("type", "Unspecified"))
         for parameter in material:
             if (
-                local_name(parameter) == "string"
+                _tag(parameter) == "string"
                 and parameter.attrib.get("name") == "type"
                 and parameter.attrib.get("value")
             ):
@@ -3934,13 +3958,13 @@ def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
         material_types[str(material.attrib["id"])] = material_type
 
     boxes = []
-    for shape_index, shape in enumerate(root.iter()):
-        if local_name(shape) != "shape" or shape.attrib.get("type") != "cube":
+    for object_index, (element_index, shape) in enumerate(_object_shapes(root)):
+        if shape.get("type") != "cube":
             continue
         if any(
-            local_name(operation) not in {"scale", "translate"}
+            _tag(operation) not in {"scale", "translate"}
             for transform in shape
-            if local_name(transform) == "transform"
+            if _tag(transform) == "transform"
             for operation in transform
         ):
             continue
@@ -3948,7 +3972,7 @@ def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
             scale = np.ones(3, dtype=float)
             translate = np.zeros(3, dtype=float)
             for transform in shape.iter():
-                name = local_name(transform)
+                name = _tag(transform)
                 if name == "scale":
                     factor = vector(transform, (1.0, 1.0, 1.0))
                     scale *= factor
@@ -3963,7 +3987,7 @@ def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
             (
                 str(reference.attrib["id"])
                 for reference in shape.iter()
-                if local_name(reference) == "ref"
+                if _tag(reference) == "ref"
                 and reference.attrib.get("name") == "bsdf"
                 and reference.attrib.get("id")
             ),
@@ -3971,7 +3995,8 @@ def _scene_xml_boxes(scene_xml: bytes) -> tuple[dict, ...]:
         )
         boxes.append(
             {
-                "id": shape.attrib.get("id", f"scene_cube_{shape_index + 1}"),
+                "id": shape.attrib.get("id", f"scene_cube_{element_index + 1}"),
+                "object_index": object_index,
                 "material": material_types.get(
                     material_id,
                     material_id or "Unspecified",
@@ -4034,12 +4059,12 @@ def _bundle_mesh_sequence(
             smpl_model_dir=smpl_model_dir,
         )
         sequence = loaded_motion.sequence
-        environment = bundle.environment or {}
-        if "human_position_m" in environment:
+        placement = bundle.motion_placement
+        if placement is not None:
             placed = prepare_human_room_preview(
                 loaded_motion,
-                human_position_m=environment["human_position_m"],
-                human_yaw_deg=float(environment.get("human_yaw_deg", 0.0)),
+                human_position_m=placement["position_m"],
+                human_yaw_deg=float(placement.get("yaw_deg", 0.0)),
             )
             sequence = placed.mesh_sequence
         source_kind = "AMASS parameters"
@@ -4068,7 +4093,7 @@ def _bundle_target_material(bundle, mesh_source: str | None) -> str:
     target = descriptor.get("target") or {}
     if isinstance(target, dict) and target.get("material"):
         return str(target["material"])
-    environment = bundle.environment or {}
+    environment = bundle.scene_metadata
     if isinstance(environment, dict) and environment.get("target_material"):
         return str(environment["target_material"])
     manifests = descriptor.get("manifests", {})
@@ -4106,6 +4131,14 @@ def _bundle_scene_figure(
     bundle = loaded.bundle
     scene_path = _bundle_scene_path(bundle)
     room_boxes = _bundle_scene_boxes(scene_path)
+    if bundle.target_obj_path is not None:
+        target_obj = Path(bundle.target_obj_path).resolve()
+        room_boxes = tuple(
+            geometry
+            for geometry in room_boxes
+            if geometry.get("asset_file") is None
+            or Path(geometry["asset_file"]).resolve() != target_obj
+        )
     mesh_error = None
     try:
         sequence, mesh_path, mesh_source = _bundle_mesh_sequence(
@@ -4132,6 +4165,7 @@ def _bundle_scene_figure(
         go,
         frame_index=0,
         radar_orientation_deg=orientation_deg,
+        radar_position_m=bundle.sensor_config.position,
         room_boxes_override=room_boxes,
         title_override=f"Primary bundle scene · {loaded.bundle_id}",
         plot_template=plot_template,
@@ -4730,7 +4764,7 @@ def _physics_export(result) -> BytesIO:
     """Build a loadable HERMES bundle for a static-target simulation."""
 
     descriptor = {
-        "schema_version": 1,
+        "schema_version": 3,
         "profile": "hermes",
         "primary_adc": "primary",
         "adcs": {
@@ -4754,9 +4788,18 @@ def _physics_export(result) -> BytesIO:
         "target": {
             "mesh": "target_mesh.npz",
             "obj": "target.obj",
+            "anchor_m": [float(value) for value in _target_position(result)],
         },
-        "scene": {"file": "scene.xml", "assets": ["target.obj"]},
-        "environment": "environment.json",
+        "scene": {
+            "file": "scene/scene.xml",
+            "assets": [],
+            "metadata": {
+                "coordinate_system": (
+                    "right-handed; world +x is the unrotated radar boresight, "
+                    "+y is left, and +z is up; current radar pose is in sensor.json"
+                ),
+            },
+        },
         "manifests": {"primary": "experiment_manifest.json"},
         "diagnostics": {"solver": "solver_diagnostics.npz"},
     }
@@ -4786,15 +4829,6 @@ def _physics_export(result) -> BytesIO:
                 "metadata": {"static_target": True},
             }
         ]
-    }
-    environment = {
-        "scene_path": "scene.xml",
-        "coordinate_system": (
-            "right-handed; world +x is the unrotated radar boresight; "
-            "current radar pose is in sensor.json"
-        ),
-        "target_geometry": "target_mesh.npz",
-        "target_anchor_m": [float(value) for value in _target_position(result)],
     }
     summary = {
         "profile": "hermes",
@@ -4859,8 +4893,7 @@ def _physics_export(result) -> BytesIO:
         bundle.writestr("simulated_adc_rt.npz", rt_adc)
         bundle.writestr("target_mesh.npz", target_mesh)
         bundle.writestr("target.obj", _obj_bytes(result.vertices, result.faces))
-        bundle.writestr("scene.xml", scene_xml)
-        bundle.writestr("environment.json", _json_bytes(environment))
+        bundle.writestr("scene/scene.xml", scene_xml)
         bundle.writestr(
             "experiment_manifest.json",
             _json_bytes(result.manifest.to_dict()),
@@ -4885,7 +4918,7 @@ def _human_room_scene_xml(result) -> bytes:
     if custom_scene is None:
         custom_scene = getattr(result.preview, "scene_xml", None)
     if custom_scene is not None:
-        return bytes(custom_scene)
+        return custom_scene
 
     root = ET.fromstring(prepared_room_scene_xml_for_boxes(result.preview.room_boxes))
     human_material = ET.SubElement(
@@ -4939,18 +4972,23 @@ class _HumanRoomBundleExport:
             },
         }
         self.descriptor = {
-            "schema_version": 1,
+            "schema_version": 3,
             "profile": "hermes",
             "primary_adc": "primary",
             "adcs": self.adc_artifacts,
             "primary_solver": self.primary_solver,
             "target": {"mesh": "target_mesh.npz", "obj": "target.obj"},
-            "motion": {"evaluated_mesh": "human_motion.npz"},
-            "scene": {
-                "file": "scene.xml",
-                "assets": ["target.obj", "human_motion.npz"],
+            "motion": {
+                "evaluated_mesh": "human_motion.npz",
+                "placement": {
+                    "position_m": self.result.preview.human_position_m.tolist(),
+                    "yaw_deg": self.result.preview.human_yaw_deg,
+                },
             },
-            "environment": "environment.json",
+            "scene": {
+                "file": "scene/scene.xml",
+                "assets": [],
+            },
             "manifests": {
                 "primary": "experiment_manifest.json",
                 **{solver: f"experiment_manifest_{solver}.json" for solver in self.solver_results},
@@ -4991,7 +5029,7 @@ class _HumanRoomBundleExport:
         self.sensor = {
             "name": "human-room-radar",
             "board_model": self.result.manifest.radar.board_model,
-            "position": [0.0, 0.0, 0.0],
+            "position": self.radar_parameters.get("position_m", [0.0, 0.0, 0.0]),
             "orientation": self.result.radar_orientation_rad.tolist(),
             "orientation_deg": self.radar_parameters["orientation_deg"],
             "pattern_mode": self.radar_parameters["antenna_pattern_mode"],
@@ -5049,12 +5087,10 @@ class _HumanRoomBundleExport:
                 for frame in range(self.result.adc.shape[0])
             ]
         }
-        self.environment = {
-            "scene_path": "scene.xml",
+        self.descriptor["scene"]["metadata"] = {
             "coordinate_system": (
-                "right-handed radar-relative frame; radar phase center is "
-                "(0, 0, 0), +x is boresight at zero orientation, +y is left, "
-                "and +z is up"
+                "right-handed world frame; +x is boresight at zero orientation, "
+                "+y is left, and +z is up; radar position is recorded in sensor.json"
             ),
             "scene_editable": False,
             "prepared_scene": (
@@ -5062,22 +5098,20 @@ class _HumanRoomBundleExport:
                 if getattr(self.result.preview, "scene_xml", None) is None
                 else None
             ),
-            "scene_source": getattr(
-                self.result.preview,
-                "scene_source_name",
-                self.result.preview.room_preset,
-            ),
-            "target_geometry": "target_mesh.npz",
-            "motion_mesh": "human_motion.npz",
-            "human_position_m": self.result.preview.human_position_m.tolist(),
-            "human_yaw_deg": self.result.preview.human_yaw_deg,
-            "motion_coordinate_settings": getattr(
-                self.result.preview, "motion_coordinate_settings", None
-            ),
-            "motion_time_window": dict(self.time_window),
         }
-        if self.motion_payload is not None:
-            self.environment["motion_parameters"] = "amass_sequence.npz"
+        coordinate_settings = getattr(self.result.preview, "motion_coordinate_settings", None)
+        if coordinate_settings is not None:
+            self.descriptor["motion"]["coordinate_settings"] = dict(coordinate_settings)
+        self.descriptor["provenance"] = {
+            "scene": {
+                "scene_source": getattr(
+                    self.result.preview,
+                    "scene_source_name",
+                    self.result.preview.room_preset,
+                ),
+            },
+            "motion": {"source": self.result.preview.source_name},
+        }
 
     def _stage_diagnostics(self):
         """Diagnostics for this call."""
@@ -5177,6 +5211,14 @@ class _HumanRoomBundleExport:
     def _stage_result(self):
         """Result for this call."""
         with BundleWriter() as self.bundle:
+            scene_payload = _human_room_scene_xml(self.result)
+            source_path = getattr(scene_payload, "source_path", None)
+            if source_path is not None:
+                self.descriptor["scene"].update(
+                    add_portable_scene(self.bundle, source_path, scene_payload.portable_xml)
+                )
+            else:
+                self.bundle.writestr("scene/scene.xml", scene_payload)
             self.bundle.writestr("bundle.json", _json_bytes(self.descriptor))
             self.bundle.writestr("sensor.json", _json_bytes(self.sensor))
             self.bundle.writestr("frames.json", _json_bytes(self.frames))
@@ -5221,8 +5263,6 @@ class _HumanRoomBundleExport:
                 "target.obj",
                 _obj_bytes(self.first_vertices, self.sequence.faces),
             )
-            self.bundle.writestr("scene.xml", _human_room_scene_xml(self.result))
-            self.bundle.writestr("environment.json", _json_bytes(self.environment))
             self.bundle.writestr(
                 "experiment_manifest.json",
                 _json_bytes(self.result.manifest.to_dict()),
@@ -5298,11 +5338,27 @@ def _default_amass_motion_path() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _gui_navigation_index(saved):
+    """Restore named pages and migrate the former four-tab GUI navigation."""
+    page = saved.get("top_page")
+    if page in _GUI_PAGE_IDS:
+        return _GUI_PAGE_IDS.index(page)
+    try:
+        legacy_index = min(3, max(0, int(saved.get("top_tab", 0))))
+    except (TypeError, ValueError, OverflowError):
+        legacy_index = 0
+    # The removed comparison page lands on Dynamic Scenes; Scene Editor moves
+    # from index 3 to 2. New snapshots use names to avoid future index ambiguity.
+    return (0, 1, 1, 2)[legacy_index]
+
+
 def build_app(*, initial_bundle: str | None = None, remote_access: bool = False):
     """Build the HERMES app, restricting server paths for remote sessions."""
     from .assembly import AppBuilder
 
-    return AppBuilder(initial_bundle=initial_bundle, remote_access=remote_access).build()
+    if initial_bundle is not None:
+        raise ValueError("Use mmwave-validation-benchmark --clip for bundle comparison")
+    return AppBuilder(remote_access=remote_access).build()
 
 
 __all__ = ["build_app"]

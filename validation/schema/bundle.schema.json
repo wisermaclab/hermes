@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wisermaclab/hermes/validation/schema/bundle.schema.json",
-  "title": "HERMES bundle descriptor (v1 read compatibility, v2 feature gates)",
+  "title": "HERMES bundle descriptor (v3; v1/v2 read compatibility)",
   "type": "object",
   "required": [
     "schema_version",
@@ -13,7 +13,8 @@
     "schema_version": {
       "enum": [
         1,
-        2
+        2,
+        3
       ]
     },
     "profile": {
@@ -84,6 +85,26 @@
         },
         "coordinate_frame": {
           "const": "world"
+        },
+        "placement": {
+          "type": "object",
+          "required": [
+            "position_m"
+          ],
+          "properties": {
+            "position_m": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "yaw_deg": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "minProperties": 1,
@@ -149,6 +170,9 @@
             "$ref": "#/$defs/relativePath"
           },
           "uniqueItems": true
+        },
+        "metadata": {
+          "type": "object"
         }
       },
       "minProperties": 1,
@@ -172,6 +196,9 @@
         ]
       },
       "uniqueItems": true
+    },
+    "provenance": {
+      "type": "object"
     }
   },
   "$defs": {
@@ -235,5 +262,23 @@
       }
     }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 3
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "environment"
+          ]
+        }
+      }
+    }
+  ]
 }

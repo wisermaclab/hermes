@@ -3,8 +3,24 @@
 
 """Dataset-neutral bundle contract and preparation integrity checks."""
 
-from .contract import Bundle, BundleSensorConfig, FrameRecord
-from .writer import BundleWriter
+from importlib import import_module
+
+_EXPORTS = {
+    "Bundle": "contract",
+    "BundleSensorConfig": "contract",
+    "FrameRecord": "contract",
+    "BundleWriter": "writer",
+    "ADCArtifact": "adc",
+    "load_adc_npz": "adc",
+}
+
+
+def __getattr__(name):
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(f"{__name__}.{_EXPORTS[name]}"), name)
+    globals()[name] = value
+    return value
 
 
 def check_bundle_integrity(*args, **kwargs):
@@ -20,5 +36,7 @@ __all__ = [
     "BundleSensorConfig",
     "FrameRecord",
     "BundleWriter",
+    "ADCArtifact",
+    "load_adc_npz",
     "check_bundle_integrity",
 ]

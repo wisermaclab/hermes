@@ -1,13 +1,13 @@
 # Model validity and limitations
 
-HERMES 0.2.0 models idealized FMCW propagation and surface scattering. A numerically
+HERMES 0.3.0 models idealized FMCW propagation and surface scattering. A numerically
 converged result can still disagree with a measurement because of model error,
 scene uncertainty or hardware effects. Regression agreement checks whether a
 release changed the calculation; it does not establish physical accuracy.
 
 | Solver or component | Assumptions and practical limits | Checks to report |
 | --- | --- | --- |
-| PO | Locally planar illuminated surfaces with a high-frequency physical-optics current approximation. The direct-target solver is single-bounce. It omits edge diffraction, creeping waves, resonances and internal multiple scattering. A corner reflector's triple bounce is not a direct-PO validation target. | Mesh density, integration mode, phase/curvature tolerances and visibility convergence. Compare a PEC plate to the far-field PO integral; distinguish this from a full-wave reference. |
+| PO | Locally planar illuminated surfaces with a high-frequency physical-optics current approximation. The direct-target solver is single-bounce. The default PO model omits edge diffraction, creeping waves, resonances and internal multiple scattering. A corner reflector's triple bounce is not a direct-PO validation target. | Mesh density, integration mode, phase/curvature tolerances and visibility convergence. Compare a PEC plate to the far-field PO integral; distinguish this from a full-wave reference. |
 | RT | Geometrical-optics paths and configured interaction types. Finite ray sampling can miss small targets and higher-order paths. Increasing maximum depth or the path cap alone does not establish convergence. | Ray-count sweeps, path caps, several independent seeds and uncertainty on seed means. Specular paths can be deterministic while diffuse contributions vary. |
 | Hybrid PO | Environment RT plus target PO, blocking and selected coupling paths. Reflector selection and coupling truncation omit paths. An RT-derived gain transfers the assumptions and noise of that RT reference. | Disable calibration for numerical verification. Freeze gains fitted on held-out calibration poses before measurement evaluation. Report reflector caps, coupling options and the calibration record. |
 | Materials | Ideal PEC, interface or slab approximations do not describe all roughness, coatings, anisotropy or layering. Nominal permittivity/conductivity may be inaccurate at the acquisition frequency. | State material model, frequency, thickness, parameter source and frequency dependence. Do not interpret a fitted gain as a material measurement. |

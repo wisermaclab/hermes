@@ -11,10 +11,12 @@ are typed against only their own protocol and never accept arbitrary names.
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 from types import ModuleType
 from typing import Any, Callable, Protocol, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..scene_editor import SceneEditor
     from panel import layout, pane, widgets
     from panel.template import FastListTemplate
     from param.parameterized import Parameters
@@ -77,6 +79,8 @@ class ApplicationWorkflowContext(Protocol):
     refresh_result_validity: Callable[..., Any]
     settings_button: widgets.Button
     theme_button: widgets.Button
+    scene_editor: SceneEditor | None
+    scene_import_cancel: Event
 
 
 class BundleContext(Protocol):
@@ -183,6 +187,9 @@ class HumanRoomContext(Protocol):
     configure_human_room_window_controls: Callable[..., Any]
     cosine_3db_beamwidth: RequiredFloatInput
     current_dynamic_radar_orientation: Callable[..., Any]
+    current_dynamic_radar_position: Callable[..., Any]
+    scene_editor: SceneEditor | None
+    scene_import_cancel: Event
     current_human_position: Callable[..., Any]
     current_human_room_scene: Callable[..., Any]
     current_human_room_source: Callable[..., Any]
@@ -204,6 +211,7 @@ class HumanRoomContext(Protocol):
     human_room_diagnostics_status: pane.Markdown
     human_room_diffuse: RequiredFloatInput
     human_room_download: widgets.FileDownload
+    human_room_download_status: pane.Markdown
     human_room_end_time: RequiredFloatInput
     human_room_floor_status: pane.Markdown
     human_room_frame_counter: widgets.StaticText
@@ -246,9 +254,11 @@ class HumanRoomContext(Protocol):
     on_human_run_option_change: Callable[..., Any]
     pause_human_room_playback: Callable[..., Any]
     persist_gui_session: Callable[..., Any]
+    persist_gui_uploads: Callable[..., Any]
     plot_template: str
     pn: ModuleType
     po_adaptive_visibility: widgets.Checkbox
+    po_wideband: widgets.Checkbox
     po_area_fraction: RequiredFloatInput
     po_curvature: RequiredFloatInput
     po_integration_mode: widgets.Select
@@ -275,6 +285,7 @@ class HumanRoomContext(Protocol):
     rt_visibility_fade: RequiredIntInput
     rt_visibility_refresh: RequiredIntInput
     run_human_room: widgets.Button
+    scene_import_retry: widgets.Button
     run_human_room_diagnostics_button: widgets.Button
     rx_antennas: widgets.MultiChoice
     sampling_frequency: RequiredFloatInput
@@ -282,6 +293,7 @@ class HumanRoomContext(Protocol):
     settings_dialog_state: dict[str, Any]
     settings_match_result: Callable[..., Any]
     show_human_room_playing_state: Callable[..., Any]
+    theme_button: widgets.Button
     start_fast_human_room_playback: Callable[..., Any]
     start_human_room_playback: Callable[..., Any]
     step_human_room_frame: Callable[..., Any]
@@ -333,6 +345,8 @@ class RadarContext(Protocol):
 class SessionContext(Protocol):
     """Dependencies used by session callbacks."""
 
+    scene_editor: SceneEditor | None
+
     adc_selectors: dict[str, RequiredIntInput]
     apply_pending_dynamic_frame_state: Callable[..., Any]
     background: widgets.Checkbox
@@ -347,9 +361,8 @@ class SessionContext(Protocol):
     configure_human_room_frame_controls: Callable[..., Any]
     configure_human_room_window_controls: Callable[..., Any]
     corner_edge: RequiredFloatInput
-    current_dynamic_radar_orientation: Callable[..., Any]
     current_human_room_source: Callable[..., Any]
-    current_room_boxes_override: Callable[..., Any]
+    current_human_room_scene: Callable[..., Any]
     current_solver_settings_payload: Callable[..., Any]
     custom_bundle_path: dict[str, str]
     decoded_upload: Callable[..., Any]
@@ -374,9 +387,11 @@ class SessionContext(Protocol):
     human_room_download: widgets.FileDownload
     human_room_end_time: RequiredFloatInput
     human_room_player: widgets.Player
+    human_room_preset: widgets.Select
     human_room_preview_time: RequiredFloatInput
     human_room_results: layout.Column
     human_room_scene: pane.Plotly
+    human_room_scene_figure: Callable[..., Any]
     human_room_scene_upload: widgets.FileInput
     human_room_solver_checkboxes: dict[str, widgets.Checkbox]
     human_room_start_time: RequiredFloatInput
@@ -409,9 +424,14 @@ class SessionContext(Protocol):
     plot_template: str
     pn: ModuleType
     present_physics_result: Callable[..., Any]
+    prepare_human_room_scene: Callable[..., Any]
+    current_scene_input_key: Callable[..., Any]
+    current_scene_upload: Callable[..., Any]
+    restore_scene_upload: Callable[..., Any]
     radar_session_widgets: dict[str, widgets.Widget]
     refresh_human_room_preview: Callable[..., Any]
     refresh_result_validity: Callable[..., Any]
+    report_human_room_preview_error: Callable[..., Any]
     remember_result_settings: Callable[..., Any]
     remote_access: bool
     render_comparison_results: Callable[..., Any]
@@ -457,6 +477,8 @@ class SessionContext(Protocol):
 
 class SettingsContext(Protocol):
     """Dependencies used by settings callbacks."""
+
+    scene_editor: SceneEditor | None
 
     board: widgets.Select
     current_solver_settings_payload: Callable[..., Any]
@@ -557,6 +579,7 @@ class StaticTargetContext(Protocol):
     pn: ModuleType
     po_curvature: RequiredFloatInput
     po_integration_mode: widgets.Select
+    po_wideband: widgets.Checkbox
     po_phase_span: RequiredFloatInput
     po_refinement_depth: RequiredIntInput
     po_subface_cap: RequiredIntInput

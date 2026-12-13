@@ -356,20 +356,20 @@ The GUI provides three workflows:
   uploaded meshes, with range, angle, and path/facet diagnostics.
 - **Dynamic Scenes** runs the RT, PO, and Hybrid PO solvers for a prepared or
   uploaded room with AMASS-compatible poses or evaluated mesh motion.
-- **Bundle Comparison** validates a
-  [HERMES Bundle v1](https://github.com/wisermaclab/hermes/blob/main/validation/BUNDLE_SPEC.md),
-  explores its ADC and DSP products, and compares them with fresh or saved
-  simulations.
+- **Scene Editor** edits scene materials and the radar's hardware, position,
+  and orientation before applying the scene to Dynamic Scenes.
+
+Advanced bundle validation and comparison are available from
+`mmwave-validation-benchmark --help`, including fresh simulations and saved ADC.
 
 The Settings dialog configures TI hardware, active Tx/Rx elements, the Tx
 schedule, the FMCW waveform, antenna response, solver budgets and temporal
-cadences, and human motion coordinates. The radar phase center remains
-at `(0, 0, 0)`; scene and target positions are relative to it.
+cadences, and human motion coordinates. The radar phase center defaults to
+`(0, 0, 0)`; Scene Editor can place it elsewhere in the scene's world frame.
 Edits are staged until **Apply**; **Cancel**, Escape, or dismissing the dialog
 restores the previous values. **Apply & rerun this page** also starts the active
-workflow. Each settings group names the workflows that use it. Bundle Comparison
-uses the radar and solver settings in its primary bundle, independently of this
-dialog. The radar summary reports bandwidth over the sampled ADC window and its
+workflow. Each settings group names the workflows that use it.
+The radar summary reports bandwidth over the sampled ADC window and its
 corresponding range resolution.
 
 Each workflow remembers the settings behind its last completed results. Editing
@@ -416,10 +416,17 @@ contributions separately for each reflector and direction. Each chirp updates
 phase, spreading, and delay; new facets and facets exceeding the configured
 `po_refresh_on_phase_error_rad` threshold are reintegrated.
 Periodic exact refreshes follow `po_refresh_frames`, and facets near the
-receiver IF cutoff retain exact integration for clipping. As with direct-human
-incremental PO, reuse approximates changes in scattering between exact solves.
+receiver IF cutoff retain exact integration for clipping when wideband PO is
+enabled. As with direct-human incremental PO, reuse approximates changes in
+scattering between exact solves.
 Runtime counts include `hybrid_coupling_recomputed_faces` and
 `hybrid_coupling_phase_updated_faces` when coupling reuse is enabled.
+
+**Wideband PO** in **Settings → Solver settings** evaluates the surface
+response across the sampled chirp. The GUI and headless scene runner default
+to carrier-frequency integration and retain FMCW path-delay synthesis.
+Use `--po-wideband-integration` in the scene CLI to enable it. Python
+`POConfig` continues to enable wideband integration by default.
 
 In **Settings → Solver settings → Hybrid PO**, the
 power cutoff defaults to **−20 dB relative to the strongest candidate** and
@@ -430,15 +437,28 @@ and static obstruction. The cutoff is applied first, then the count cap;
 selection stays fixed throughout the run. This estimate is a selection proxy
 and does not bound the final coherent PO signal power.
 
-GUI exports are portable HERMES Bundle v1 archives containing the ADC products,
+GUI exports are portable HERMES Bundle v3 archives containing the ADC products,
 sensor and frame metadata, scene inputs, diagnostics, and reproducible
 experiment manifests. Dynamic exports retain each selected solver's ADC as
 `simulated_adc_<solver>.npz`, and Hybrid PO's separable terms (human PO,
 blocked room, and both coupling directions) in `hybrid_po_components.npz`;
 licensed model files are never embedded.
 
+Scene annotations are in `bundle.json/scene.metadata`, and parameterized human
+placement is in `motion.placement`. Each ADC NPZ contains the complete timing,
+waveform, physical array and IQ metadata needed for standalone DSP. Use
+`mmwave-adc-to-mat radar_adc.npz radar_adc.mat` for MATLAB export, with the
+optional `[matlab]` extra and `--format 7.3` for HDF5-based MAT output.
+Older v1/v2 bundles remain readable. See the
+[bundle contract](../validation/BUNDLE_SPEC.md) for the timing formula and migration.
+
 The launcher binds to `127.0.0.1` by default and protects each launch with a
-random password. Remote binding requires the explicit `--unsafe-allow-remote`
+random password. To open the GUI without signing in, use `hermes-gui -np`
+(equivalently, `hermes-gui --no-password`). Password protection remains the
+default when this option is omitted. Both modes send headers that prevent
+framing and caching of the GUI pages.
+
+Remote binding requires the explicit `--unsafe-allow-remote`
 override and an origin allowlist. Use it only on a trusted, access-controlled
 network: the launcher is not a TLS endpoint or multi-user identity system.
 
@@ -453,7 +473,7 @@ Dynamic Scenes accepts evaluated mesh motion archives containing `vertices`
 Supplied meshes take precedence over any pose parameters in the same archive
 and do not require a body model. Pose-only archives require an authorized
 SMPL-family model configured in the GUI or through `MMWAVE_SMPL_MODEL_DIR`.
-Static Target and measurement-only bundle comparison do not require one.
+Static Target does not require one.
 The public release contains no licensed body model. Uploading motion loads its
 preview automatically. **Load default motion** is shown only before motion is
 loaded and uses the bundled example. Both scene pages group position and
@@ -469,10 +489,170 @@ of each dataset, so differences between frames remain visible. Each simulated
 mode also has a separate plot overlaying its individual Tx/Rx channels. Hybrid
 PO's channel plot follows its averaged component plot.
 
-Dynamic Scenes defaults to **Empty room**, with the tutorial's metal floor
-and plasterboard walls and no furniture. The radar is at `(0, 0, 0)` m and the
+Dynamic Scenes defaults to **Empty room**, with a concrete floor,
+plasterboard walls and no furniture. The radar is at `(0, 0, 0)` m and the
 floor surface is at `z = -1.035` m, placing the radar 1035 mm above it. A standalone
 copy is available at [`data/scenes/empty_room.xml`](../data/scenes/empty_room.xml).
+
+### Editing a scene directly
+
+Open **Scene Editor** to edit a prepared room or an uploaded XML/assets ZIP.
+Click a surface to select and highlight its entire object. **Shift + click**
+or **right-click** that surface to open its material editor
+inside the canvas. Escape, **Close**, or clicking outside the menu dismisses it.
+Selection and highlighting preserve the current zoom and camera angle.
+The scene file chooser resets after each load attempt, so you can replace the
+scene or reopen the same XML/ZIP without refreshing the browser.
+
+Choose an ITU radio material preset or **Custom parameters**. Custom materials
+accept relative permittivity (at least 1), conductivity in S/m (non-negative),
+positive thickness in metres, and scattering and cross-polarization coefficients
+between 0 and 1. Custom permittivity and conductivity remain constant across
+frequency; ITU presets retain their frequency dependence. **Save material**
+updates the selected object without changing other objects that shared its
+original material.
+
+The scene contains **one radar**. Choose **Place radar** in the toolbar, or
+Shift + click or right-click the radar to open its placement panel beside the
+3D scene (below it in a narrow window). The fixed top-down floor plan stays
+independent of the 3D camera: rotate the scene freely while choosing a spot.
+Numbered **Room X [m]** and **Room Y [m]** axes and grid lines show the room's
+coordinate system. Move the pointer over the plan to see a crosshair and live
+room X/Y coordinates in metres below it. Hovering does not move the radar.
+
+1. Click a location on the floor plan. A gold marker previews the proposed
+   position; the green marker shows the saved position.
+2. Set **Height above floor [m]** using the slider or editable number field.
+   Horizontal moves keep this height.
+3. Click where the radar should face. This sets its yaw while retaining pitch
+   and roll. Press **Place** or Enter to confirm; Enter after the first click
+   keeps the current direction. **Cancel** or Escape discards the preview.
+
+**Keep inside room** is enabled by default. The permitted region comes from
+the floor mesh footprint, including nonrectangular floors, and does not expand
+when the radar moves. Invalid positions appear red and cannot be confirmed.
+Height must stay between the floor and ceiling. These limits also apply to
+3D dragging and typed position edits. Disable this option to place outside
+the region deliberately. Imported radar poses are preserved on load.
+
+Enable **Snap to 5 cm grid** for horizontal placement. With the floor plan
+focused, arrow keys nudge the proposal by 5 cm; Shift + arrows use 1 cm steps.
+**Undo move** restores the previous saved position and orientation.
+
+The floor footprint and elevation are detected automatically. For imported
+geometry without an identifiable floor, turn off **Keep inside room** to place
+freely. Placement preferences are retained across GUI session restoration.
+
+**Name and hardware** contains the radar name and TI hardware preset.
+These controls, the exact coordinates, and **Done** remain visible in the panel
+without expanding any sections. **Exact coordinates & 3D drag** includes the optional
+**Drag radar in 3D** mode. In that mode, drag the marker horizontally, a colored
+handle along its radar axis, or anywhere in the canvas for horizontal motion.
+**+X is boresight** (normal to the board), **+Y is left** and **+Z is up**
+(both in the board plane). The labeled red X, green Y and blue Z indicators
+remain visible when dragging is off and rotate with the radar. Release a valid ghost
+position to place it, or Escape to cancel. Turn 3D dragging off to orbit anywhere;
+closing the panel also turns it off.
+
+Scene Editor and Dynamic Scenes display everything in room coordinates.
+The room and camera stay fixed as the radar moves or rotates; the radar marker
+and boresight show its current pose. Scene Editor also shows radar up.
+The plot axes and numeric position fields use room coordinates, while the
+colored radar handles show its local frame. Motion playback and diagnostic
+rays use the same room frame. The numeric **Room X/Y/Z** fields and saved radar
+pose use this frame; source geometry and motion files are preserved.
+Confirmed placements are saved to the draft scene. Confirm or cancel a pending
+floor-plan preview before applying or downloading the scene.
+**Apply scene** validates and applies the saved scene, radar pose,
+and hardware preset. It is highlighted while the draft needs applying, then
+shows a neutral, disabled **Applied** state. Further edits enable **Apply scene**
+again; restoring the applied values returns it to **Applied**.
+Changing the hardware preset loads that board's normal
+GUI defaults; further waveform and antenna settings remain in **Settings**.
+Scene edits are disabled while a simulation or diagnostic job is running.
+
+**Download scene and radar** saves the edited XML, linked assets, and one
+radar record in `radars.json`, including its hardware preset. The ZIP can be
+loaded back into Scene Editor. Archives with multiple radar records are rejected;
+keep exactly one record when importing an older multi-radar scene.
+Dynamic Scenes and the CLI also read this record, preserving its position,
+orientation and hardware preset. In the CLI, `--radar-position X Y Z`,
+`--radar-orientation YAW PITCH ROLL`, `--board`, and explicit configuration
+values from an explicit `--config` override the archive defaults. The automatic
+`configs/human_room.json` used by the source-checkout script supplies defaults.
+The CLI warns when an explicit JSON config overrides different radar settings
+in the ZIP. Remove the corresponding keys from that config to use the ZIP's settings. Dry runs read the radar metadata directly
+from the ZIP. Subsequent changes in the GUI's Settings and radar
+orientation controls are retained across theme reloads.
+
+**Revert** on Dynamic Scenes restores the applied simulation settings while
+keeping unapplied material, hardware and placement edits in Scene Editor.
+
+### Blender scenes
+
+Use a Mitsuba/Sionna XML export with PLY meshes. The headless runner resolves
+each relative `filename` against the XML file's directory, so it works from
+another working directory:
+
+```bash
+hermes-human-room --scene /path/to/blender/scene.xml \
+  --motion /path/to/human_motion.npz --output room-bundle.zip
+```
+
+In the local GUI, upload a ZIP through **Static environment scene (.xml or .zip,
+optional)** when the scene has linked meshes. The ZIP contains exactly one XML
+scene and its assets, optionally inside a wrapping directory:
+
+```text
+scene.xml
+meshes/
+  floor.ply
+  walls.ply
+```
+
+The CLI also accepts this ZIP through `--scene`. Plain XML uploads can use
+self-contained primitives or absolute asset paths available to the local GUI.
+Upload the XML and linked assets together to export a portable bundle. The XML
+upload limit is 2 MiB in the GUI and 8 MiB in the CLI. Both allow a 128 MiB ZIP
+with up to 512 MiB of extracted assets. XML references must match the exact
+archive filenames, including case, and stay inside the scene directory. XML
+includes are unsupported. Scene uploads retain their local-session restriction.
+
+Before a GUI or CLI simulation starts, HERMES checks that the scene can be
+included in a portable result bundle. Scene XML must fit within 2 MiB and all
+referenced assets must remain inside its directory. A failed check warns before
+running the solvers. The export check includes OBJ material and texture links.
+Scenes with external assets, larger XML, or unused OBJ material links can
+still simulate when their runtime geometry is valid.
+The GUI retains the results and disables portable bundle download for that run.
+If bundle creation or writing fails after a run, the CLI saves the computed
+products to `<output-stem>.results.npz` and exits with status `3`. It uses a
+numbered suffix if that checkpoint exists, unless you pass `--force`. If the
+output directory cannot store the checkpoint, the CLI tries the system temp
+directory and reports the saved path. The pickle-free NumPy archive contains
+each solver's ADC, sample times, radar pose, derived plots, components and
+manifest, plus the configuration and export error. Read it with NumPy.
+
+ZIP extraction and mesh preview loading run in the background so other GUI
+sessions can continue responding. Overlapping refreshes share the scene import.
+If an import fails, use **Retry scene import**, select the file again, choose a
+prepared scene, or use **Revert** to restore the inputs from the last run.
+Theme restoration supports the combined motion, scene and static-mesh uploads,
+and restores the scene before constraining human placement.
+
+The preview reads PLY (ASCII or binary) and OBJ triangle meshes with Mitsuba and
+applies each shape's `to_world` transform once. Room bounds include these meshes.
+The renderer bounds total preview geometry to two million vertices and four
+million triangles. Coordinates must match the radar/motion world frame in
+metres, and the XML must assign supported radio materials. Blender colors and
+optical materials do not define RF permittivity or conductivity.
+
+Exports retain relative references in `scene/scene.xml` and copy linked files
+to `scene/meshes/` (and any other referenced asset folders). Runtime absolute
+paths and temporary upload directories are not written into the scene XML in
+the bundle. The bundle can be moved and replayed after the source files are
+removed. The shared scene importer also preserves GUI ZIP uploads across theme
+reloads and keeps assets alive while results or jobs still use them.
 The furnished **Tutorial bedroom** remains available in the scene selector.
 **Human position → Use motion-file coordinates** preserves the file's positions
 and trajectory after coordinate conversion. Choose **Place manually** to set the
@@ -480,7 +660,7 @@ first pose's bounding-box centre with the X/Y/Z controls.
 Their limits follow the scene's floor footprint and height and update when the
 scene changes. These limits apply to manual placement; file positions are preserved.
 The preview time and simulation start/end controls use seconds. Changes to the
-room definition in `tutorial_support.py` require restarting the GUI process.
+room definitions in `human_room.py` or `tutorial_support.py` require restarting the GUI process.
 
 In **Settings → Solver settings → Human motion coordinates**, either keep the
 file's `output_axes`/`output_signs` mapping or explicitly select its source up
@@ -573,8 +753,9 @@ all individual overrides.
 
 XML uses the existing GUI loader: referenced assets must be accessible, and a
 portable exported scene should be self-contained. The output ZIP includes all
-selected solvers and opens with `hermes-gui --bundle FILE.zip`. Bundles contain
-human meshes; redistribute them only with the necessary rights. Resolved JSON
+selected solvers and can be validated or compared using
+`mmwave-validation-benchmark --clip FILE.zip --out /tmp/hermes-comparison`.
+Bundles contain human meshes; redistribute them only with the necessary rights. Resolved JSON
 contains local input/model paths and is intended for local reuse.
 
 Configuration files use `schema_version` 3. Version 1 files used pose-index
